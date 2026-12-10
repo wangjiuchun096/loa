@@ -3,7 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   expandHome,
+  isAutoSelector,
   resolveModel,
+  selectOptimalRoute,
+  type Capability,
   type LoaConfig,
   type ModelConfig,
   type SecretResolver,
@@ -14,8 +17,9 @@ import { extractUsageFromJsonObject } from "./usage-parser.js";
 
 export interface InvokeModelInput {
   subscription: string;
-  model: string;
+  model?: string;
   taskType: "text" | "image_gen";
+  capability?: Capability;
   prompt: string;
   systemPrompt?: string;
   cwd?: string;
@@ -25,12 +29,20 @@ export interface InvokeModelInput {
     referenceImages?: string[];
   };
   timeoutSec?: number;
+  enableFailover?: boolean;
 }
 
 export interface SavedArtifact {
   path: string;
   size?: string;
   bytes: number;
+}
+
+export interface RoutingSummary {
+  autoSelected: boolean;
+  score?: number;
+  reasons?: string[];
+  failovers: number;
 }
 
 export interface InvokeModelResult {
@@ -48,6 +60,7 @@ export interface InvokeModelResult {
   };
   text?: string;
   savedFiles?: SavedArtifact[];
+  routing?: RoutingSummary;
 }
 
 export interface DirectModelDeps {
@@ -128,20 +141,124 @@ function resolveOutputTarget(
   return path.join(dir, `${runId}-${index + 1}${ext}`);
 }
 
+function isRetryableDirectError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/\bHTTP (429|500|502|503|504)\b/.test(msg)) {
+    return true;
+  }
+  if (/fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|network|abort/i.test(msg)) {
+    return true;
+  }
+  return false;
+}
+
 export async function invokeModelDirect(
   input: InvokeModelInput,
   deps: DirectModelDeps
 ): Promise<InvokeModelResult> {
   const runId = `mdl_${crypto.randomBytes(6).toString("hex")}`;
   const startedAt = Date.now();
-  const { sub, model } = resolveSubscriptionAndModel(deps.config, input.subscription, input.model);
-  const apiKey = await deps.secretResolver.resolve(sub.auth.secret_ref);
   const timeoutMs = (input.timeoutSec ?? 120) * 1000;
 
-  if (input.taskType === "image_gen") {
-    return executeImageGeneration(runId, startedAt, input, sub, model, apiKey, timeoutMs, deps);
+  const useAuto = isAutoSelector(input.subscription) || isAutoSelector(input.model);
+  const candidates: Array<{
+    subscriptionId: string;
+    sub: SubscriptionConfig;
+    model: ModelConfig;
+    score?: number;
+    reasons?: string[];
+  }> = [];
+
+  if (useAuto) {
+    const capability: Capability =
+      input.capability ?? (input.taskType === "image_gen" ? "image_gen" : "text");
+    const decision = await selectOptimalRoute(deps.config, deps.secretResolver, deps.ledger, {
+      capability,
+      subscription: input.subscription,
+      model: input.model,
+    });
+    const ordered =
+      input.enableFailover === false
+        ? [decision.selected]
+        : [decision.selected, ...decision.fallbacks];
+    for (const c of ordered) {
+      const sub = deps.config.subscriptions[c.subscriptionId];
+      const model = sub ? resolveModel(sub, c.modelId) : undefined;
+      if (sub && model) {
+        candidates.push({
+          subscriptionId: c.subscriptionId,
+          sub,
+          model,
+          score: c.score,
+          reasons: c.reasons,
+        });
+      }
+    }
+  } else {
+    const { sub, model } = resolveSubscriptionAndModel(
+      deps.config,
+      input.subscription,
+      input.model!
+    );
+    candidates.push({ subscriptionId: input.subscription, sub, model });
   }
-  return executeTextGeneration(runId, startedAt, input, sub, model, apiKey, timeoutMs, deps);
+
+  let failovers = 0;
+  let lastError: unknown;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
+    const hasMore = i < candidates.length - 1;
+    try {
+      const apiKey = await deps.secretResolver.resolve(candidate.sub.auth.secret_ref);
+      const effectiveInput: InvokeModelInput = {
+        ...input,
+        subscription: candidate.subscriptionId,
+        model: candidate.model.id,
+      };
+      const result =
+        input.taskType === "image_gen"
+          ? await executeImageGeneration(
+              runId,
+              startedAt,
+              effectiveInput,
+              candidate.sub,
+              candidate.model,
+              apiKey,
+              timeoutMs,
+              deps
+            )
+          : await executeTextGeneration(
+              runId,
+              startedAt,
+              effectiveInput,
+              candidate.sub,
+              candidate.model,
+              apiKey,
+              timeoutMs,
+              deps
+            );
+
+      if (useAuto || failovers > 0) {
+        result.routing = {
+          autoSelected: useAuto,
+          score: candidate.score,
+          reasons: candidate.reasons,
+          failovers,
+        };
+      }
+      return result;
+    } catch (err) {
+      lastError = err;
+      if (hasMore && isRetryableDirectError(err)) {
+        failovers += 1;
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error("Model invocation failed.");
 }
 
 async function executeTextGeneration(

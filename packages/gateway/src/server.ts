@@ -2,7 +2,15 @@ import http from "node:http";
 import crypto from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { SecretResolver, UsageLedger, WireProtocol } from "@loa-ai/core";
-import { EphemeralTokenRegistry, type EphemeralRouteGrant } from "./tokens.js";
+import {
+  EphemeralTokenRegistry,
+  type EphemeralRouteGrant,
+  type UpstreamRouteTarget,
+} from "./tokens.js";
+import {
+  ProtocolTranslatorRegistry,
+  type ProtocolTranslator,
+} from "./translator.js";
 import { extractUsageFromJsonObject, extractUsageFromSseBuffer } from "./usage-parser.js";
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -17,6 +25,8 @@ const HOP_BY_HOP_HEADERS = new Set([
   "host",
   "content-length",
 ]);
+
+const RETRYABLE_UPSTREAM_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 function readRequestBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -102,15 +112,18 @@ export interface LocalGatewayDeps {
   secretResolver: SecretResolver;
   ledger: UsageLedger;
   tokenRegistry?: EphemeralTokenRegistry;
+  translators?: ProtocolTranslatorRegistry;
 }
 
 export class LocalGatewayServer {
   readonly tokens: EphemeralTokenRegistry;
+  readonly translators: ProtocolTranslatorRegistry;
   private server: http.Server | null = null;
   private boundPort: number | null = null;
 
   constructor(private readonly deps: LocalGatewayDeps) {
     this.tokens = deps.tokenRegistry ?? new EphemeralTokenRegistry();
+    this.translators = deps.translators ?? new ProtocolTranslatorRegistry();
   }
 
   get isRunning(): boolean {
@@ -186,9 +199,9 @@ export class LocalGatewayServer {
       return;
     }
 
-    const protocol = match[1] as WireProtocol;
+    const clientProtocol = match[1] as WireProtocol;
     const subPath = match[2] ?? "";
-    const token = extractEphemeralToken(req, protocol);
+    const token = extractEphemeralToken(req, clientProtocol);
     if (!token) {
       sendJsonError(res, 401, "Missing LOA ephemeral routing token.");
       return;
@@ -200,84 +213,191 @@ export class LocalGatewayServer {
       return;
     }
 
-    if (grant.allowedProtocol !== protocol) {
+    if (grant.allowedProtocol !== clientProtocol) {
       sendJsonError(
         res,
         403,
-        `Token is scoped to protocol "${grant.allowedProtocol}", not "${protocol}".`
+        `Token is scoped to protocol "${grant.allowedProtocol}", not "${clientProtocol}".`
       );
       return;
     }
 
-    await this.proxyRequest(req, res, grant, protocol, `${subPath}${reqUrl.search}`);
+    await this.proxyRequestWithFailover(
+      req,
+      res,
+      grant,
+      clientProtocol,
+      `${subPath}${reqUrl.search}`
+    );
   }
 
-  private async proxyRequest(
+  private buildCandidateTargets(grant: EphemeralRouteGrant): UpstreamRouteTarget[] {
+    return [
+      {
+        subscriptionId: grant.subscriptionId,
+        modelId: grant.modelId,
+        upstreamProtocol: grant.upstreamProtocol,
+        upstreamBaseUrl: grant.upstreamBaseUrl,
+        secretRef: grant.secretRef,
+      },
+      ...grant.fallbackTargets,
+    ];
+  }
+
+  private async proxyRequestWithFailover(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     grant: EphemeralRouteGrant,
-    protocol: WireProtocol,
-    upstreamSuffix: string
+    clientProtocol: WireProtocol,
+    clientSuffix: string
   ): Promise<void> {
-    const startedAt = Date.now();
-    let realKey: string;
-    try {
-      realKey = await this.deps.secretResolver.resolve(grant.secretRef);
-    } catch (err) {
-      sendJsonError(
-        res,
-        500,
-        `Failed to resolve subscription credential: ${err instanceof Error ? err.message : String(err)}`
-      );
-      return;
-    }
-
     const rawBody = await readRequestBody(req);
     const contentType = Array.isArray(req.headers["content-type"])
       ? req.headers["content-type"][0]
       : req.headers["content-type"];
-    const outgoingBody = lockModelInBody(rawBody, contentType, grant.modelId);
-
-    const forwardHeaders = new Headers();
-    for (const [key, value] of Object.entries(req.headers)) {
-      if (!value) continue;
-      const lower = key.toLowerCase();
-      if (HOP_BY_HOP_HEADERS.has(lower)) continue;
-      if (lower === "authorization" || lower === "x-api-key") continue;
-      if (Array.isArray(value)) {
-        for (const v of value) forwardHeaders.append(key, v);
-      } else {
-        forwardHeaders.set(key, value);
-      }
-    }
-
-    if (protocol === "anthropic") {
-      forwardHeaders.set("x-api-key", realKey);
-      if (!forwardHeaders.has("anthropic-version")) {
-        forwardHeaders.set("anthropic-version", "2023-06-01");
-      }
-    } else {
-      forwardHeaders.set("authorization", `Bearer ${realKey}`);
-    }
-
-    const targetUrl = buildUpstreamUrl(grant.upstreamBaseUrl, protocol, upstreamSuffix);
     const method = req.method ?? "POST";
-    const hasBody = method !== "GET" && method !== "HEAD" && outgoingBody.length > 0;
+    const targets = this.buildCandidateTargets(grant);
 
-    let upstreamRes: Response;
-    try {
-      upstreamRes = await fetch(targetUrl, {
-        method,
-        headers: forwardHeaders,
-        body: hasBody ? outgoingBody : undefined,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      await this.recordProxyUsage(grant, protocol, startedAt, "error", 0, 0, 0, msg);
-      sendJsonError(res, 502, `Upstream request failed: ${msg}`);
+    let lastFailureStatus = 502;
+    let lastFailureMessage = "All upstream targets failed.";
+
+    for (let idx = 0; idx < targets.length; idx += 1) {
+      const target = targets[idx]!;
+      const hasMoreCandidates = idx < targets.length - 1;
+      const startedAt = Date.now();
+
+      let realKey: string;
+      try {
+        realKey = await this.deps.secretResolver.resolve(target.secretRef);
+      } catch (err) {
+        const msg = `Failed to resolve subscription credential: ${err instanceof Error ? err.message : String(err)}`;
+        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+        lastFailureStatus = 500;
+        lastFailureMessage = msg;
+        if (hasMoreCandidates) {
+          grant.stats.failovers += 1;
+          continue;
+        }
+        sendJsonError(res, 500, msg);
+        return;
+      }
+
+      const needsTranslation = clientProtocol !== target.upstreamProtocol;
+      let translator: ProtocolTranslator | undefined;
+      let outgoingBody: Buffer;
+      let upstreamSuffix = clientSuffix;
+
+      if (needsTranslation) {
+        translator = this.translators.get(clientProtocol, target.upstreamProtocol);
+        if (!translator) {
+          const msg = `No protocol translator registered for ${clientProtocol} -> ${target.upstreamProtocol}`;
+          await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+          lastFailureStatus = 501;
+          lastFailureMessage = msg;
+          if (hasMoreCandidates) {
+            grant.stats.failovers += 1;
+            continue;
+          }
+          sendJsonError(res, 501, msg);
+          return;
+        }
+        try {
+          const translated = translator.translateRequest(rawBody, clientSuffix, target.modelId);
+          outgoingBody = translated.body;
+          upstreamSuffix = translated.upstreamSuffix;
+        } catch (err) {
+          const msg = `Protocol translation failed (${clientProtocol} -> ${target.upstreamProtocol}): ${
+            err instanceof Error ? err.message : String(err)
+          }`;
+          await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+          sendJsonError(res, 400, msg);
+          return;
+        }
+      } else {
+        outgoingBody = lockModelInBody(rawBody, contentType, target.modelId);
+      }
+
+      const forwardHeaders = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (!value) continue;
+        const lower = key.toLowerCase();
+        if (HOP_BY_HOP_HEADERS.has(lower)) continue;
+        if (lower === "authorization" || lower === "x-api-key") continue;
+        if (needsTranslation && (lower === "anthropic-version" || lower === "anthropic-beta")) {
+          continue;
+        }
+        if (Array.isArray(value)) {
+          for (const v of value) forwardHeaders.append(key, v);
+        } else {
+          forwardHeaders.set(key, value);
+        }
+      }
+
+      if (target.upstreamProtocol === "anthropic") {
+        forwardHeaders.set("x-api-key", realKey);
+        if (!forwardHeaders.has("anthropic-version")) {
+          forwardHeaders.set("anthropic-version", "2023-06-01");
+        }
+      } else {
+        forwardHeaders.set("authorization", `Bearer ${realKey}`);
+      }
+      if (needsTranslation) {
+        forwardHeaders.set("content-type", "application/json");
+      }
+
+      const targetUrl = buildUpstreamUrl(
+        target.upstreamBaseUrl,
+        target.upstreamProtocol,
+        upstreamSuffix
+      );
+      const hasBody = method !== "GET" && method !== "HEAD" && outgoingBody.length > 0;
+
+      let upstreamRes: Response;
+      try {
+        upstreamRes = await fetch(targetUrl, {
+          method,
+          headers: forwardHeaders,
+          body: hasBody ? outgoingBody : undefined,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+        lastFailureStatus = 502;
+        lastFailureMessage = `Upstream request failed: ${msg}`;
+        if (hasMoreCandidates) {
+          grant.stats.failovers += 1;
+          continue;
+        }
+        sendJsonError(res, 502, lastFailureMessage);
+        return;
+      }
+
+      if (hasMoreCandidates && RETRYABLE_UPSTREAM_STATUSES.has(upstreamRes.status)) {
+        // Drain body so socket can be reused, log failed attempt, then failover
+        await upstreamRes.arrayBuffer().catch(() => undefined);
+        const msg = `Upstream HTTP ${upstreamRes.status} (triggering failover)`;
+        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+        grant.stats.failovers += 1;
+        lastFailureStatus = upstreamRes.status;
+        lastFailureMessage = msg;
+        continue;
+      }
+
+      await this.streamOrTranslateResponse(res, upstreamRes, grant, target, translator, startedAt);
       return;
     }
 
+    sendJsonError(res, lastFailureStatus, lastFailureMessage);
+  }
+
+  private async streamOrTranslateResponse(
+    res: http.ServerResponse,
+    upstreamRes: Response,
+    grant: EphemeralRouteGrant,
+    target: UpstreamRouteTarget,
+    translator: ProtocolTranslator | undefined,
+    startedAt: number
+  ): Promise<void> {
     const respHeaders: Record<string, string> = {};
     upstreamRes.headers.forEach((value, key) => {
       const lower = key.toLowerCase();
@@ -286,10 +406,87 @@ export class LocalGatewayServer {
       respHeaders[key] = value;
     });
 
-    res.writeHead(upstreamRes.status, respHeaders);
-
     const respContentType = upstreamRes.headers.get("content-type") ?? "";
     const isSse = respContentType.toLowerCase().includes("text/event-stream");
+
+    if (translator && upstreamRes.ok) {
+      if (isSse) {
+        respHeaders["content-type"] = "text/event-stream; charset=utf-8";
+        res.writeHead(upstreamRes.status, respHeaders);
+
+        const streamState = translator.createStreamTranslator(target.modelId);
+        const decoder = new TextDecoder();
+        if (upstreamRes.body) {
+          const reader = upstreamRes.body.getReader();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              const text = decoder.decode(value, { stream: true });
+              for (const outChunk of streamState.processChunk(text)) {
+                res.write(outChunk);
+              }
+            }
+            const tail = decoder.decode();
+            if (tail) {
+              for (const outChunk of streamState.processChunk(tail)) {
+                res.write(outChunk);
+              }
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        }
+        const finalResult = streamState.finalize();
+        for (const outChunk of finalResult.chunks) {
+          res.write(outChunk);
+        }
+        res.end();
+
+        await this.recordProxyUsage(
+          grant,
+          target,
+          startedAt,
+          "ok",
+          finalResult.usage.inputTokens,
+          finalResult.usage.outputTokens,
+          finalResult.usage.totalTokens
+        );
+        return;
+      }
+
+      // Non-streaming JSON translation
+      const rawBuf = Buffer.from(await upstreamRes.arrayBuffer());
+      try {
+        const translated = translator.translateJsonResponse(rawBuf, target.modelId);
+        respHeaders["content-type"] = "application/json; charset=utf-8";
+        respHeaders["content-length"] = String(translated.body.length);
+        res.writeHead(upstreamRes.status, respHeaders);
+        res.end(translated.body);
+
+        await this.recordProxyUsage(
+          grant,
+          target,
+          startedAt,
+          "ok",
+          translated.usage.inputTokens,
+          translated.usage.outputTokens,
+          translated.usage.totalTokens
+        );
+        return;
+      } catch (err) {
+        const msg = `Failed to translate upstream JSON response: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+        sendJsonError(res, 502, msg);
+        return;
+      }
+    }
+
+    // Transparent zero-overhead passthrough (also used for upstream error bodies)
+    res.writeHead(upstreamRes.status, respHeaders);
+
     const capturedChunks: Buffer[] = [];
     const MAX_CAPTURE_BYTES = 512 * 1024;
     let capturedSize = 0;
@@ -327,7 +524,7 @@ export class LocalGatewayServer {
     const status = upstreamRes.ok ? "ok" : "error";
     await this.recordProxyUsage(
       grant,
-      protocol,
+      target,
       startedAt,
       status,
       parsedUsage.inputTokens,
@@ -339,7 +536,7 @@ export class LocalGatewayServer {
 
   private async recordProxyUsage(
     grant: EphemeralRouteGrant,
-    protocol: WireProtocol,
+    target: UpstreamRouteTarget,
     startedAt: number,
     status: "ok" | "error",
     inputTokens: number,
@@ -351,6 +548,15 @@ export class LocalGatewayServer {
     grant.stats.inputTokens += inputTokens;
     grant.stats.outputTokens += outputTokens;
     grant.stats.totalTokens += totalTokens;
+    if (status === "ok") {
+      grant.stats.lastSubscriptionId = target.subscriptionId;
+      grant.stats.lastModelId = target.modelId;
+    }
+
+    const protocolLabel =
+      grant.allowedProtocol === target.upstreamProtocol
+        ? target.upstreamProtocol
+        : `${grant.allowedProtocol}->${target.upstreamProtocol}`;
 
     try {
       await this.deps.ledger.append({
@@ -358,10 +564,10 @@ export class LocalGatewayServer {
         timestamp: new Date().toISOString(),
         runId: grant.runId,
         kind: "agent_proxy",
-        subscriptionId: grant.subscriptionId,
-        modelId: grant.modelId,
+        subscriptionId: target.subscriptionId,
+        modelId: target.modelId,
         toolId: grant.toolId,
-        protocol,
+        protocol: protocolLabel,
         status,
         latencyMs: Date.now() - startedAt,
         inputTokens,

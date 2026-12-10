@@ -82,6 +82,8 @@ describe("@loa-ai/mcp-server", () => {
     expect(skill).toContain("name: loa-assets");
     expect(skill).toContain("volc-agent-plan");
     expect(skill).toContain("opencode");
+    expect(skill).toContain("claude");
+    expect(skill).toContain('subscription: "auto"');
     expect(skill).not.toContain("VOLC_KEY");
   });
 

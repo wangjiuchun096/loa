@@ -1,13 +1,18 @@
 import type { LoaConfig } from "@loa-ai/core";
 import { OpenCodeAdapter } from "./adapters/opencode.js";
 import { KimiAdapter } from "./adapters/kimi.js";
+import { ClaudeCodeAdapter } from "./adapters/claude.js";
 import type { ToolAdapter, ToolDetectionResult } from "./types.js";
 
 export class ToolRegistry {
   private readonly adapters = new Map<string, ToolAdapter>();
 
   constructor(initialAdapters?: ToolAdapter[]) {
-    const defaults = initialAdapters ?? [new OpenCodeAdapter(), new KimiAdapter()];
+    const defaults = initialAdapters ?? [
+      new OpenCodeAdapter(),
+      new KimiAdapter(),
+      new ClaudeCodeAdapter(),
+    ];
     for (const adapter of defaults) {
       this.register(adapter);
     }

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DefaultSecretResolver, LoaConfigSchema, UsageLedger } from "@loa-ai/core";
 import { LocalGatewayServer } from "@loa-ai/gateway";
 import {
+  ClaudeCodeAdapter,
   KimiAdapter,
   OpenCodeAdapter,
   ToolRegistry,
@@ -79,6 +80,40 @@ describe("@loa-ai/runner", () => {
     expect(tomlText).toContain('type = "openai_legacy"');
     expect(tomlText).toContain('api_key = "loa_ep_fake456"');
     expect(tomlText).toContain('model = "doubao-seed-2-0-code"');
+
+    const claude = new ClaudeCodeAdapter();
+    const claudePrepared = await claude.prepareCommand(
+      {
+        runId: "r3",
+        cwd: tmpDir,
+        prompt: "audit auth.ts",
+        modelId: "MiniMax-M3",
+        permissionMode: "workspace_write",
+        gatewayBaseUrl: "http://127.0.0.1:40000/r/anthropic",
+        ephemeralToken: "loa_ep_fake789",
+        protocol: "anthropic",
+        tempDir: tmpDir,
+        extraFiles: ["src/auth.ts"],
+      },
+      "/usr/local/bin/claude"
+    );
+
+    expect(claudePrepared.args).toContain("--bare");
+    expect(claudePrepared.args).toContain("-p");
+    expect(claudePrepared.args).toContain("--no-session-persistence");
+    expect(claudePrepared.args).toContain("--permission-mode");
+    expect(claudePrepared.args).toContain("acceptEdits");
+    expect(claudePrepared.env["ANTHROPIC_BASE_URL"]).toBe("http://127.0.0.1:40000/r/anthropic");
+    expect(claudePrepared.env["ANTHROPIC_API_KEY"]).toBe("loa_ep_fake789");
+    expect(claudePrepared.env["CLAUDE_CONFIG_DIR"]).toBe(path.join(tmpDir, "claude-config"));
+    expect(claudePrepared.unsetEnv).toContain("ANTHROPIC_AUTH_TOKEN");
+
+    const parsedJson = claude.parseOutput(
+      JSON.stringify({ type: "result", subtype: "success", result: "All checks passed." }),
+      ""
+    );
+    expect(parsedJson.summary).toBe("All checks passed.");
+    expect(parsedJson.structuredEvents).toBe(1);
   });
 
   it("executes child CLI through loopback gateway, revokes token, and cleans tempDir", async () => {
@@ -207,5 +242,117 @@ describe("@loa-ai/runner", () => {
         { config, secretResolver, gateway, toolRegistry }
       )
     ).rejects.toThrow(/outside configured defaults\.allowed_cwd_roots/);
+  });
+
+  it("supports cross-protocol translation and subscription='auto' in invokeAgent", async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "loa-auto-runner-"));
+    cleanups.push(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+
+    // Mock OpenAI-only upstream server
+    const upstreamServer = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl_1",
+          choices: [{ message: { role: "assistant", content: "translated anthropic ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 18, completion_tokens: 7, total_tokens: 25 },
+        })
+      );
+    });
+    await new Promise<void>((r) => upstreamServer.listen(0, "127.0.0.1", r));
+    cleanups.push(() => new Promise((r) => upstreamServer.close(() => r())));
+    const upstreamPort = (upstreamServer.address() as AddressInfo).port;
+
+    // Anthropic-only fake CLI adapter (like ClaudeCodeAdapter)
+    const fakeAnthropicCli: ToolAdapter = {
+      id: "fake-claude",
+      supportedProtocols: () => ["anthropic"],
+      detect: async () => ({
+        id: "fake-claude",
+        installed: true,
+        binaryPath: process.execPath,
+        version: "2.1.0",
+        supportedProtocols: ["anthropic"],
+      }),
+      prepareCommand: async (spec, binaryPath) => {
+        const scriptPath = path.join(spec.tempDir, "fake-claude.mjs");
+        await fs.writeFile(
+          scriptPath,
+          `
+          const res = await fetch(${JSON.stringify(`${spec.gatewayBaseUrl}/v1/messages`)}, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-api-key": process.env.ANTHROPIC_API_KEY,
+              "anthropic-version": "2023-06-01"
+            },
+            body: JSON.stringify({
+              model: "claude-sonnet",
+              max_tokens: 128,
+              messages: [{ role: "user", content: "hello" }]
+            })
+          });
+          const data = await res.json();
+          console.log(JSON.stringify({ type: "result", result: data.content[0].text }));
+          `,
+          "utf8"
+        );
+        return {
+          command: binaryPath,
+          args: [scriptPath],
+          env: { ANTHROPIC_API_KEY: spec.ephemeralToken },
+          tempConfigPath: scriptPath,
+        };
+      },
+      parseOutput: (stdout) => {
+        const parsed = JSON.parse(stdout.trim()) as { result: string };
+        return { summary: parsed.result, structuredEvents: 1 };
+      },
+    };
+
+    const config = LoaConfigSchema.parse({
+      version: 1,
+      defaults: {
+        run_log_dir: path.join(tmpRoot, "runs"),
+        allowed_cwd_roots: [tmpRoot],
+      },
+      subscriptions: {
+        "openai-only-sub": {
+          display_name: "OpenAI Only Sub",
+          provider_type: "openai_compatible",
+          auth: { secret_ref: "env:OAI_KEY" },
+          endpoints: { openai: `http://127.0.0.1:${upstreamPort}` },
+          models: [{ id: "oai-coder", capabilities: ["coding"], preferred_protocol: "openai" }],
+        },
+      },
+      tools: {
+        "fake-claude": { enabled: true, binary: "auto", preferred_protocol: "anthropic" },
+      },
+    });
+
+    const secretResolver = new DefaultSecretResolver({ OAI_KEY: "sk-oai" });
+    const ledger = new UsageLedger(path.join(tmpRoot, "usage.jsonl"));
+    const gateway = new LocalGatewayServer({ secretResolver, ledger });
+    const toolRegistry = new ToolRegistry([fakeAnthropicCli]);
+    cleanups.push(() => gateway.stop());
+
+    const result = await invokeAgent(
+      {
+        tool: "fake-claude",
+        subscription: "auto",
+        prompt: "say hi",
+        cwd: tmpRoot,
+      },
+      { config, secretResolver, gateway, toolRegistry, ledger }
+    );
+
+    expect(result.status).toBe("succeeded");
+    expect(result.subscription).toBe("openai-only-sub");
+    expect(result.protocol).toBe("anthropic");
+    expect(result.upstreamProtocol).toBe("openai");
+    expect(result.protocolTranslated).toBe(true);
+    expect(result.summary).toBe("translated anthropic ok");
+    expect(result.usage.totalTokens).toBe(25);
+    expect(result.routing?.autoSelected).toBe(true);
   });
 });

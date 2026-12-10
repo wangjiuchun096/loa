@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import {
+  CapabilitySchema,
   DefaultSecretResolver,
   UsageLedger,
   configExists,
@@ -11,6 +12,7 @@ import {
   getDefaultConfigPath,
   getQuotaSummaries,
   loadConfig,
+  selectOptimalRoute,
   setMacKeychainSecret,
 } from "@loa-ai/core";
 import { LocalGatewayServer, invokeModelDirect } from "@loa-ai/gateway";
@@ -27,7 +29,7 @@ export function createCliProgram(): Command {
   program
     .name("loa")
     .description("LOA (Leader of AI) — Local AI asset control plane & unified dispatch layer")
-    .version("0.1.0");
+    .version("0.1.5");
 
   program
     .command("init")
@@ -188,6 +190,85 @@ export function createCliProgram(): Command {
       }
     });
 
+  program
+    .command("route")
+    .description("Preview quota-aware optimal subscription x model selection and failover order")
+    .option("--capability <cap>", "Target capability: text | coding | image_gen | video_gen | web_search", "coding")
+    .option("--tool <id>", "Optional CLI tool ID (opencode | kimi | claude) to factor protocol fit")
+    .option("-s, --subscription <id>", "Optional subscription filter or 'auto'", "auto")
+    .option("-m, --model <id>", "Optional model filter or 'auto'", "auto")
+    .option("--refresh-quota", "Bypass cache and query live quota APIs", false)
+    .option("--json", "Output JSON", false)
+    .option("-c, --config <path>", "Custom config path")
+    .action(
+      async (opts: {
+        capability: string;
+        tool?: string;
+        subscription: string;
+        model: string;
+        refreshQuota: boolean;
+        json: boolean;
+        config?: string;
+      }) => {
+        const capParsed = CapabilitySchema.safeParse(opts.capability);
+        if (!capParsed.success) {
+          console.error(`Invalid capability "${opts.capability}". Use: text, coding, image_gen, video_gen, web_search.`);
+          process.exitCode = 1;
+          return;
+        }
+
+        const { config } = await loadConfig(opts.config);
+        const secretResolver = new DefaultSecretResolver();
+        const ledger = new UsageLedger();
+        const toolRegistry = new ToolRegistry();
+
+        let toolSupportedProtocols;
+        let toolPreferredProtocol;
+        if (opts.tool) {
+          const adapter = toolRegistry.get(opts.tool);
+          if (!adapter) {
+            console.error(
+              `Unknown tool "${opts.tool}". Supported: ${toolRegistry.listIds().join(", ")}`
+            );
+            process.exitCode = 1;
+            return;
+          }
+          toolSupportedProtocols = adapter.supportedProtocols();
+          toolPreferredProtocol = config.tools[opts.tool]?.preferred_protocol;
+        }
+
+        const decision = await selectOptimalRoute(config, secretResolver, ledger, {
+          capability: capParsed.data,
+          subscription: opts.subscription,
+          model: opts.model,
+          toolSupportedProtocols,
+          toolPreferredProtocol,
+          refreshQuota: opts.refreshQuota,
+        });
+
+        if (opts.json) {
+          console.log(JSON.stringify(decision, null, 2));
+          return;
+        }
+
+        console.log(
+          `Optimal Route for capability="${capParsed.data}"${opts.tool ? ` tool="${opts.tool}"` : ""}:`
+        );
+        console.log(
+          `  Selected: ${decision.selected.subscriptionId} / ${decision.selected.modelId} (score: ${decision.selected.score})`
+        );
+        console.log(`  Reasons:  ${decision.selected.reasons.join("; ")}`);
+        if (decision.fallbacks.length > 0) {
+          console.log("\nFailover Order:");
+          decision.fallbacks.forEach((fb, i) => {
+            console.log(
+              `  ${i + 1}. ${fb.subscriptionId} / ${fb.modelId} (score: ${fb.score}) — ${fb.reasons.join("; ")}`
+            );
+          });
+        }
+      }
+    );
+
   const secretCmd = program.command("secret").description("Manage credentials in macOS Keychain");
   secretCmd
     .command("set <account>")
@@ -258,9 +339,9 @@ export function createCliProgram(): Command {
 
   program
     .command("invoke-model")
-    .description("Directly invoke a subscription model from the terminal (for quick testing)")
-    .requiredOption("-s, --subscription <id>", "Subscription ID")
-    .requiredOption("-m, --model <id>", "Model ID or alias")
+    .description("Directly invoke a subscription model from the terminal (supports -s auto)")
+    .option("-s, --subscription <id>", 'Subscription ID or "auto"', "auto")
+    .option("-m, --model <id>", 'Model ID/alias or "auto"', "auto")
     .option("-t, --type <taskType>", "Task type: text | image_gen", "text")
     .requiredOption("-p, --prompt <prompt>", "Prompt text")
     .option("--cwd <dir>", "Working directory for relative image outputs", process.cwd())
@@ -303,10 +384,10 @@ export function createCliProgram(): Command {
 
   program
     .command("invoke-agent")
-    .description("Invoke a local CLI agent with ephemeral zero-pollution subscription binding")
-    .requiredOption("--tool <id>", "CLI tool ID (opencode | kimi)")
-    .requiredOption("-s, --subscription <id>", "Subscription ID")
-    .requiredOption("-m, --model <id>", "Model ID or alias")
+    .description("Invoke a local CLI agent with ephemeral zero-pollution subscription binding (supports -s auto)")
+    .requiredOption("--tool <id>", "CLI tool ID (opencode | kimi | claude)")
+    .option("-s, --subscription <id>", 'Subscription ID or "auto"', "auto")
+    .option("-m, --model <id>", 'Model ID/alias or "auto"', "auto")
     .requiredOption("-p, --prompt <prompt>", "Task prompt")
     .option("--cwd <dir>", "Working directory", process.cwd())
     .option("--permission <mode>", "read_only | workspace_write | full_auto")
@@ -337,7 +418,7 @@ export function createCliProgram(): Command {
               cwd: opts.cwd,
               permissionMode: opts.permission,
             },
-            { config, secretResolver, gateway, toolRegistry }
+            { config, secretResolver, gateway, toolRegistry, ledger }
           );
           console.log(JSON.stringify(result, null, 2));
         } finally {

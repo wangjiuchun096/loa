@@ -112,6 +112,12 @@ export const LoaConfigSchema = z.object({
       preferred_protocol: "openai",
       default_permission: "workspace_write",
     },
+    claude: {
+      enabled: true,
+      binary: "auto",
+      preferred_protocol: "anthropic",
+      default_permission: "workspace_write",
+    },
   }),
   primary_tool: PrimaryToolConfigSchema.default({}),
 });
@@ -153,4 +159,49 @@ export function negotiateWireProtocol(
   }
 
   return common[0] ?? null;
+}
+
+export interface WireProtocolPlan {
+  clientProtocol: WireProtocol;
+  upstreamProtocol: WireProtocol;
+  translated: boolean;
+}
+
+export function resolveProtocolPlan(
+  subscription: SubscriptionConfig,
+  model: ModelConfig,
+  toolSupported: readonly WireProtocol[],
+  toolPreferred?: WireProtocol
+): WireProtocolPlan | null {
+  const direct = negotiateWireProtocol(subscription, model, toolSupported, toolPreferred);
+  if (direct) {
+    return {
+      clientProtocol: direct,
+      upstreamProtocol: direct,
+      translated: false,
+    };
+  }
+
+  const subSupported: WireProtocol[] = [];
+  if (subscription.endpoints.openai) subSupported.push("openai");
+  if (subscription.endpoints.anthropic) subSupported.push("anthropic");
+
+  if (subSupported.length === 0 || toolSupported.length === 0) {
+    return null;
+  }
+
+  const clientProtocol =
+    toolPreferred && toolSupported.includes(toolPreferred) ? toolPreferred : toolSupported[0]!;
+
+  const upstreamProtocol =
+    (model.preferred_protocol === "openai" || model.preferred_protocol === "anthropic") &&
+    subSupported.includes(model.preferred_protocol)
+      ? model.preferred_protocol
+      : subSupported[0]!;
+
+  return {
+    clientProtocol,
+    upstreamProtocol,
+    translated: clientProtocol !== upstreamProtocol,
+  };
 }

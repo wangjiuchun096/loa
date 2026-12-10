@@ -54,7 +54,7 @@ export function extractUsageFromSseBuffer(sseText: string): ParsedTokenUsage {
     }
   }
 
-  if (totalTokens === 0 && (inputTokens > 0 || outputTokens > 0)) {
+  if (inputTokens + outputTokens > totalTokens) {
     totalTokens = inputTokens + outputTokens;
   }
 

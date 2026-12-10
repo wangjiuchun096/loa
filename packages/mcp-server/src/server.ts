@@ -60,7 +60,7 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
 
   const server = new McpServer({
     name: "loa",
-    version: "0.1.0",
+    version: "0.1.5",
   });
 
   const getFreshConfig = async (): Promise<LoaConfig> => {
@@ -208,10 +208,18 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
     {
       title: "Invoke Subscription Model",
       description:
-        "Directly invoke a specific subscription's model (text reasoning or image_gen like Volcengine Seedream) without spinning up a full coding agent CLI. For image_gen in a workspace, ALWAYS pass cwd and image_options.output_path pointing inside the active project directory.",
+        'Directly invoke a subscription model (text reasoning or image_gen like Volcengine Seedream) without spinning up a full coding agent CLI. Pass subscription="auto" (and omit model or pass "auto") for quota-aware smart routing with automatic failover. For image_gen in a workspace, ALWAYS pass cwd and image_options.output_path pointing inside the active project directory.',
       inputSchema: {
-        subscription: z.string().min(1).describe("Subscription ID from config, e.g. volc-agent-plan"),
-        model: z.string().min(1).describe("Model ID or alias configured under the subscription"),
+        subscription: z
+          .string()
+          .min(1)
+          .default("auto")
+          .describe('Subscription ID from config (e.g. volc-agent-plan), or "auto" for quota-aware selection'),
+        model: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Model ID or alias under the subscription, or omit/"auto" when subscription is "auto"'),
         task_type: z.enum(["text", "image_gen"]).describe("Direct invocation modality"),
         prompt: z.string().min(1).describe("Prompt text"),
         system_prompt: z.string().optional().describe("Optional system prompt for text tasks"),
@@ -237,6 +245,10 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
           })
           .optional(),
         timeout_sec: z.number().int().min(5).max(600).optional(),
+        enable_failover: z
+          .boolean()
+          .optional()
+          .describe("When auto-routing, automatically fail over to backup subscriptions on 429/5xx (default: true)"),
       },
       annotations: {
         title: "Invoke Subscription Model",
@@ -265,6 +277,7 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
                 }
               : undefined,
             timeoutSec: args.timeout_sec,
+            enableFailover: args.enable_failover,
           },
           { config, secretResolver, ledger }
         );
@@ -280,11 +293,19 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
     {
       title: "Invoke Local CLI Agent",
       description:
-        "Dynamically assemble a tool x subscription x model combination and execute a local CLI coding agent (opencode or kimi) in process-level isolation with zero global config pollution.",
+        'Dynamically assemble a tool x subscription x model combination and execute a local CLI coding agent (opencode, kimi, or claude) in process-level isolation with zero global config pollution. Pass subscription="auto" (and omit model or pass "auto") for quota-aware selection with automatic gateway failover and cross-protocol translation.',
       inputSchema: {
-        tool: z.string().min(1).describe("Local CLI tool ID, e.g. opencode or kimi"),
-        subscription: z.string().min(1).describe("Subscription ID, e.g. minimax-token-plan"),
-        model: z.string().min(1).describe("Model ID or alias under that subscription"),
+        tool: z.string().min(1).describe("Local CLI tool ID: opencode, kimi, or claude"),
+        subscription: z
+          .string()
+          .min(1)
+          .default("auto")
+          .describe('Subscription ID (e.g. minimax-token-plan), or "auto" for quota-aware smart routing'),
+        model: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Model ID or alias under that subscription, or omit/"auto" when subscription is "auto"'),
         prompt: z.string().min(1).describe("Task instruction for the child coding agent"),
         cwd: z.string().min(1).describe("Target workspace directory path"),
         permission_mode: PermissionModeSchema.optional().describe(
@@ -292,6 +313,10 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
         ),
         timeout_sec: z.number().int().min(10).max(3600).optional(),
         extra_files: z.array(z.string()).optional().describe("Optional context file paths"),
+        enable_failover: z
+          .boolean()
+          .optional()
+          .describe("When auto-routing, enable gateway failover to backup subscriptions on 429/5xx (default: true)"),
       },
       annotations: {
         title: "Invoke Local CLI Agent",
@@ -314,8 +339,9 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
             permissionMode: args.permission_mode,
             timeoutSec: args.timeout_sec,
             extraFiles: args.extra_files,
+            enableFailover: args.enable_failover,
           },
-          { config, secretResolver, gateway, toolRegistry }
+          { config, secretResolver, gateway, toolRegistry, ledger }
         );
         return formatJsonResult(result);
       } catch (err) {

@@ -121,6 +121,11 @@ tools:
     binary: "auto"
     preferred_protocol: "openai"
     default_permission: "workspace_write"
+  claude:
+    enabled: true
+    binary: "auto"
+    preferred_protocol: "anthropic"
+    default_permission: "workspace_write"
 
 primary_tool:
   name: "antigravity"

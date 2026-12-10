@@ -6,6 +6,17 @@ export interface GrantStats {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  failovers: number;
+  lastSubscriptionId?: string;
+  lastModelId?: string;
+}
+
+export interface UpstreamRouteTarget {
+  subscriptionId: string;
+  modelId: string;
+  upstreamProtocol: WireProtocol;
+  upstreamBaseUrl: string;
+  secretRef: string;
 }
 
 export interface EphemeralRouteGrant {
@@ -15,8 +26,10 @@ export interface EphemeralRouteGrant {
   modelId: string;
   toolId: string;
   allowedProtocol: WireProtocol;
+  upstreamProtocol: WireProtocol;
   upstreamBaseUrl: string;
   secretRef: string;
+  fallbackTargets: UpstreamRouteTarget[];
   expiresAt: number;
   stats: GrantStats;
 }
@@ -27,8 +40,10 @@ export interface MintGrantInput {
   modelId: string;
   toolId: string;
   allowedProtocol: WireProtocol;
+  upstreamProtocol?: WireProtocol;
   upstreamBaseUrl: string;
   secretRef: string;
+  fallbackTargets?: UpstreamRouteTarget[];
   ttlMs: number;
 }
 
@@ -44,14 +59,20 @@ export class EphemeralTokenRegistry {
       modelId: input.modelId,
       toolId: input.toolId,
       allowedProtocol: input.allowedProtocol,
+      upstreamProtocol: input.upstreamProtocol ?? input.allowedProtocol,
       upstreamBaseUrl: input.upstreamBaseUrl.replace(/\/+$/, ""),
       secretRef: input.secretRef,
+      fallbackTargets: (input.fallbackTargets ?? []).map((t) => ({
+        ...t,
+        upstreamBaseUrl: t.upstreamBaseUrl.replace(/\/+$/, ""),
+      })),
       expiresAt: Date.now() + input.ttlMs,
       stats: {
         requests: 0,
         inputTokens: 0,
         outputTokens: 0,
         totalTokens: 0,
+        failovers: 0,
       },
     };
     this.grants.set(token, grant);

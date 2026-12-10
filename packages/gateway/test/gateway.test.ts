@@ -65,21 +65,87 @@ function startMockUpstream() {
       }
 
       if (url.endsWith("/chat/completions")) {
+        if (parsed["model"] === "flaky-model") {
+          res.writeHead(429, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "rate limit" } }));
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
-            choices: [{ message: { role: "assistant", content: "hello from openai mock" } }],
+            id: "chatcmpl_mock_1",
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "hello from openai mock",
+                  ...(Array.isArray(parsed["tools"])
+                    ? {
+                        tool_calls: [
+                          {
+                            id: "call_1",
+                            type: "function",
+                            function: { name: "read_file", arguments: '{"path":"README.md"}' },
+                          },
+                        ],
+                      }
+                    : {}),
+                },
+                finish_reason: Array.isArray(parsed["tools"]) ? "tool_calls" : "stop",
+              },
+            ],
             usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
           })
         );
         return;
       }
 
+      if (url.endsWith("/v1/messages") && parsed["stream"] === true) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `event: message_start\ndata: ${JSON.stringify({
+            type: "message_start",
+            message: { id: "msg_1", usage: { input_tokens: 14, output_tokens: 0 } },
+          })}\n\n`
+        );
+        res.write(
+          `event: content_block_start\ndata: ${JSON.stringify({
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          })}\n\n`
+        );
+        res.write(
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "streamed from anthropic" },
+          })}\n\n`
+        );
+        res.write(
+          `event: message_delta\ndata: ${JSON.stringify({
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 6 },
+          })}\n\n`
+        );
+        res.write(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+        res.end();
+        return;
+      }
+
       if (url.endsWith("/v1/messages")) {
+        if (parsed["model"] === "flaky-anthropic") {
+          res.writeHead(503, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "overloaded" } }));
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify({
+            id: "msg_mock_1",
             content: [{ type: "text", text: "hello from anthropic mock" }],
+            stop_reason: "end_turn",
             usage: { input_tokens: 20, output_tokens: 9 },
           })
         );
@@ -295,5 +361,250 @@ describe("@loa-ai/gateway", () => {
     expect(cwdDefaultImgRes.savedFiles?.[0]?.path.startsWith(path.join(tmpDir, "assets"))).toBe(
       true
     );
+  });
+
+  it("translates Anthropic <-> OpenAI (JSON and SSE streaming) in gateway proxy", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "loa-translate-test-"));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+    const upstream = await startMockUpstream();
+    cleanups.push(() => upstream.close());
+
+    const secretResolver = new DefaultSecretResolver({
+      OAI_KEY: "sk-oai-real",
+      ANT_KEY: "sk-ant-real",
+    });
+    const ledger = new UsageLedger(path.join(tmpDir, "usage.jsonl"));
+    const gateway = new LocalGatewayServer({ secretResolver, ledger });
+    await gateway.start(0);
+    cleanups.push(() => gateway.stop());
+
+    // 1. Anthropic client -> OpenAI upstream (JSON with tools + SSE streaming)
+    const a2oGrant = gateway.tokens.mint({
+      runId: "run-a2o",
+      subscriptionId: "openai-only",
+      modelId: "locked-oai-model",
+      toolId: "claude",
+      allowedProtocol: "anthropic",
+      upstreamProtocol: "openai",
+      upstreamBaseUrl: upstream.baseUrl,
+      secretRef: "env:OAI_KEY",
+      ttlMs: 30_000,
+    });
+
+    const a2oJsonRes = await fetch(`${gateway.getRouteBaseUrl("anthropic")}/v1/messages`, {
+      method: "POST",
+      headers: {
+        "x-api-key": a2oGrant.token,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-4",
+        system: "You are concise.",
+        max_tokens: 512,
+        messages: [{ role: "user", content: "Read README" }],
+        tools: [
+          {
+            name: "read_file",
+            description: "Read a file",
+            input_schema: { type: "object", properties: { path: { type: "string" } } },
+          },
+        ],
+      }),
+    });
+    expect(a2oJsonRes.status).toBe(200);
+    const a2oJson = (await a2oJsonRes.json()) as {
+      type: string;
+      stop_reason: string;
+      content: Array<{ type: string; text?: string; name?: string; input?: Record<string, unknown> }>;
+      usage: { input_tokens: number; output_tokens: number };
+    };
+    expect(a2oJson.type).toBe("message");
+    expect(a2oJson.stop_reason).toBe("tool_use");
+    expect(a2oJson.content.some((b) => b.type === "text" && b.text === "hello from openai mock")).toBe(
+      true
+    );
+    expect(
+      a2oJson.content.some(
+        (b) => b.type === "tool_use" && b.name === "read_file" && b.input?.["path"] === "README.md"
+      )
+    ).toBe(true);
+    expect(a2oJson.usage.input_tokens).toBe(10);
+    expect(upstream.received[0]?.path).toBe("/chat/completions");
+    expect(upstream.received[0]?.auth).toBe("Bearer sk-oai-real");
+    expect(upstream.received[0]?.body["model"]).toBe("locked-oai-model");
+
+    // Streaming Anthropic client -> OpenAI SSE upstream
+    const a2oSseRes = await fetch(`${gateway.getRouteBaseUrl("anthropic")}/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": a2oGrant.token, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "ignored",
+        max_tokens: 128,
+        stream: true,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(a2oSseRes.status).toBe(200);
+    const a2oSseText = await a2oSseRes.text();
+    expect(a2oSseText).toContain("event: message_start");
+    expect(a2oSseText).toContain("text_delta");
+    expect(a2oSseText).toContain("event: message_stop");
+    expect(a2oGrant.stats.totalTokens).toBe(35);
+
+    // 2. OpenAI client -> Anthropic upstream (JSON + SSE streaming)
+    const o2aGrant = gateway.tokens.mint({
+      runId: "run-o2a",
+      subscriptionId: "anthropic-only",
+      modelId: "locked-ant-model",
+      toolId: "opencode",
+      allowedProtocol: "openai",
+      upstreamProtocol: "anthropic",
+      upstreamBaseUrl: upstream.baseUrl,
+      secretRef: "env:ANT_KEY",
+      ttlMs: 30_000,
+    });
+
+    const o2aJsonRes = await fetch(`${gateway.getRouteBaseUrl("openai")}/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${o2aGrant.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "spoof",
+        messages: [
+          { role: "system", content: "Be brief" },
+          { role: "user", content: "hello" },
+        ],
+      }),
+    });
+    expect(o2aJsonRes.status).toBe(200);
+    const o2aJson = (await o2aJsonRes.json()) as {
+      choices: Array<{ message: { content: string }; finish_reason: string }>;
+      usage: { total_tokens: number };
+    };
+    expect(o2aJson.choices[0]?.message.content).toBe("hello from anthropic mock");
+    expect(o2aJson.choices[0]?.finish_reason).toBe("stop");
+    expect(o2aJson.usage.total_tokens).toBe(29);
+
+    const o2aSseRes = await fetch(`${gateway.getRouteBaseUrl("openai")}/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${o2aGrant.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "spoof",
+        stream: true,
+        messages: [{ role: "user", content: "stream please" }],
+      }),
+    });
+    expect(o2aSseRes.status).toBe(200);
+    const o2aSseText = await o2aSseRes.text();
+    expect(o2aSseText).toContain("streamed from anthropic");
+    expect(o2aSseText).toContain("data: [DONE]");
+    expect(o2aGrant.stats.totalTokens).toBe(49);
+  });
+
+  it("fails over automatically on 429/503 in gateway proxy and direct auto model invocation", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "loa-failover-test-"));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+    const upstream = await startMockUpstream();
+    cleanups.push(() => upstream.close());
+
+    const secretResolver = new DefaultSecretResolver({
+      KEY_PRIMARY: "sk-primary",
+      KEY_BACKUP: "sk-backup",
+    });
+    const ledger = new UsageLedger(path.join(tmpDir, "usage.jsonl"));
+    const gateway = new LocalGatewayServer({ secretResolver, ledger });
+    await gateway.start(0);
+    cleanups.push(() => gateway.stop());
+
+    // Gateway proxy failover: primary hits 429, seamlessly fails over to backup (cross-protocol too!)
+    const grant = gateway.tokens.mint({
+      runId: "run-fo",
+      subscriptionId: "primary-sub",
+      modelId: "flaky-model",
+      toolId: "opencode",
+      allowedProtocol: "openai",
+      upstreamProtocol: "openai",
+      upstreamBaseUrl: upstream.baseUrl,
+      secretRef: "env:KEY_PRIMARY",
+      fallbackTargets: [
+        {
+          subscriptionId: "backup-sub",
+          modelId: "healthy-ant-model",
+          upstreamProtocol: "anthropic",
+          upstreamBaseUrl: upstream.baseUrl,
+          secretRef: "env:KEY_BACKUP",
+        },
+      ],
+      ttlMs: 30_000,
+    });
+
+    const foRes = await fetch(`${gateway.getRouteBaseUrl("openai")}/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${grant.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: "any", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(foRes.status).toBe(200);
+    const foJson = (await foRes.json()) as { choices: Array<{ message: { content: string } }> };
+    expect(foJson.choices[0]?.message.content).toBe("hello from anthropic mock");
+    expect(grant.stats.failovers).toBe(1);
+    expect(grant.stats.lastSubscriptionId).toBe("backup-sub");
+
+    // Direct invokeModelDirect with subscription: "auto" fails over from 503 primary to healthy backup
+    const config = LoaConfigSchema.parse({
+      version: 1,
+      subscriptions: {
+        "a-primary": {
+          display_name: "Primary (503)",
+          provider_type: "anthropic_compatible",
+          auth: { secret_ref: "env:KEY_PRIMARY" },
+          endpoints: { anthropic: upstream.baseUrl },
+          models: [
+            {
+              id: "flaky-anthropic",
+              capabilities: ["text"],
+              preferred_protocol: "anthropic",
+              context_window: 300000,
+            },
+          ],
+        },
+        "b-backup": {
+          display_name: "Backup (200)",
+          provider_type: "openai_compatible",
+          auth: { secret_ref: "env:KEY_BACKUP" },
+          endpoints: { openai: upstream.baseUrl },
+          models: [
+            {
+              id: "healthy-oai",
+              capabilities: ["text"],
+              preferred_protocol: "openai",
+              context_window: 128000,
+            },
+          ],
+        },
+      },
+    });
+
+    const directRes = await invokeModelDirect(
+      {
+        subscription: "auto",
+        taskType: "text",
+        prompt: "hello failover",
+      },
+      { config, secretResolver, ledger }
+    );
+    expect(directRes.subscription).toBe("b-backup");
+    expect(directRes.text).toBe("hello from openai mock");
+    expect(directRes.routing?.autoSelected).toBe(true);
+    expect(directRes.routing?.failovers).toBe(1);
   });
 });

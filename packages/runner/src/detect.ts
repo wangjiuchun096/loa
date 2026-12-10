@@ -33,6 +33,7 @@ export async function findExecutable(
 
   const pathEntries = (process.env["PATH"] ?? "").split(path.delimiter).filter(Boolean);
   const candidates: string[] = [
+    path.join(path.dirname(process.execPath), binaryName),
     ...pathEntries.map((dir) => path.join(dir, binaryName)),
     ...extraCandidates.map((p) => expandHome(p)),
   ];

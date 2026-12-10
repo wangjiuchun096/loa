@@ -27,6 +27,7 @@ export interface PreparedCommand {
   command: string;
   args: string[];
   env: Record<string, string>;
+  unsetEnv?: string[];
   tempConfigPath: string;
 }
 
