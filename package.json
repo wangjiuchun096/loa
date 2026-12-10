@@ -1,0 +1,20 @@
+{
+  "name": "loa-monorepo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "./node_modules/.bin/tsc -b",
+    "typecheck": "./node_modules/.bin/tsc -b --noEmit",
+    "test": "./node_modules/.bin/vitest run",
+    "clean": "rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}
