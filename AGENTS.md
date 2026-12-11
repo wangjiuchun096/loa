@@ -15,7 +15,6 @@
 ### Tier 1：Web 控制面板 UI / Daemon / API / Core / Gateway / Runner / MCP / CLI（绝大多数需求）
 1. 修改代码并跑基础检查（直接调用本地二进制，禁止 `pnpm exec`，禁止管道吞退出码）：
    ```bash
-   ./node_modules/.bin/tsc -b --noEmit
    ./node_modules/.bin/tsc -b
    ./node_modules/.bin/vitest run
    ```
@@ -86,8 +85,7 @@
    node scripts/release.mjs bump <patch|minor|major>
 
    # 3. 再次执行全量类型检查、编译与单元测试（必须全部 exit 0）
-   ./node_modules/.bin/tsc -b --noEmit
-   ./node_modules/.bin/tsc -b
+   ./node_modules/.bin/tsc -b --force
    ./node_modules/.bin/vitest run
 
    # 4. 提交、打 annotated tag 并推送到 GitHub（触发 Release CI）

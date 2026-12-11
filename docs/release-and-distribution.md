@@ -100,8 +100,7 @@ pnpm run desktop:install -- --build
 
 正式发版标准动作：
 ```bash
-./node_modules/.bin/tsc -b --noEmit
-./node_modules/.bin/tsc -b
+./node_modules/.bin/tsc -b --force
 ./node_modules/.bin/vitest run
 git add -A && git commit -m "chore(release): v0.3.1"
 git tag -a v0.3.1 -m "Release v0.3.1"

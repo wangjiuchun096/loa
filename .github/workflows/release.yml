@@ -46,7 +46,6 @@ jobs:
 
       - name: Typecheck, build, and test workspace
         run: |
-          ./node_modules/.bin/tsc -b --noEmit
           ./node_modules/.bin/tsc -b
           chmod +x packages/cli/dist/bin.js
           ./node_modules/.bin/vitest run
