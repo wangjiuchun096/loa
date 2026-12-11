@@ -1,28 +1,151 @@
 import { getIntlLocale, initI18n, onLocaleChange, setLocale, t } from "./i18n.js";
 
 const SECTION_KEYS = {
-  overview: ["section.overview.title", "section.overview.subtitle"],
-  subscriptions: ["section.subscriptions.title", "section.subscriptions.subtitle"],
+  home: ["section.home.title", "section.home.subtitle"],
+  plans: ["section.plans.title", "section.plans.subtitle"],
+  primary: ["section.primary.title", "section.primary.subtitle"],
+  cli: ["section.cli.title", "section.cli.subtitle"],
+  activity: ["section.activity.title", "section.activity.subtitle"],
   routing: ["section.routing.title", "section.routing.subtitle"],
-  tools: ["section.tools.title", "section.tools.subtitle"],
-  runs: ["section.runs.title", "section.runs.subtitle"],
-  system: ["section.system.title", "section.system.subtitle"],
+  settings: ["section.settings.title", "section.settings.subtitle"],
+};
+
+const PLAN_PRESETS = {
+  minimax: {
+    id: "minimax-token-plan",
+    display_name: "MiniMax Token Plan",
+    provider_type: "minimax",
+    endpoint_anthropic: "https://api.minimaxi.com/anthropic",
+    endpoint_openai: "https://api.minimaxi.com/v1",
+    endpoint_image_gen: "",
+    quota_source: "minimax_token_plan_api",
+    quota_extra: {
+      endpoint: "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains",
+      reset_cycle: "rolling_5h_and_weekly",
+    },
+    models: [
+      {
+        id: "MiniMax-M3",
+        alias: "minimax-m3",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "anthropic",
+        context_window: 200000,
+      },
+    ],
+  },
+  volc: {
+    id: "volc-agent-plan",
+    display_name: "火山引擎 Agent Plan",
+    provider_type: "volcengine_ark",
+    endpoint_anthropic: "https://ark.cn-beijing.volces.com/api/plan",
+    endpoint_openai: "https://ark.cn-beijing.volces.com/api/plan/v3",
+    endpoint_image_gen: "https://ark.cn-beijing.volces.com/api/plan/v3/images/generations",
+    quota_source: "volc_arkcli",
+    quota_extra: {
+      product: "agent-plan",
+      reset_cycle: "rolling_5h_weekly_and_monthly",
+    },
+    models: [
+      {
+        id: "doubao-seed-2.1-pro",
+        alias: "doubao-code",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 256000,
+      },
+      {
+        id: "doubao-seedream-5.0-pro",
+        alias: "seedream-5",
+        capabilities: ["image_gen"],
+        preferred_protocol: "volc_image",
+      },
+    ],
+  },
+  openai: {
+    id: "openai-plan",
+    display_name: "OpenAI Compatible",
+    provider_type: "openai_compatible",
+    endpoint_openai: "https://api.openai.com/v1",
+    endpoint_anthropic: "",
+    endpoint_image_gen: "",
+    quota_source: "local_ledger",
+    quota_extra: { reset_cycle: "monthly" },
+    models: [
+      {
+        id: "gpt-4.1",
+        alias: "gpt41",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+    ],
+  },
+  anthropic: {
+    id: "anthropic-plan",
+    display_name: "Anthropic Compatible",
+    provider_type: "anthropic_compatible",
+    endpoint_openai: "",
+    endpoint_anthropic: "https://api.anthropic.com",
+    endpoint_image_gen: "",
+    quota_source: "local_ledger",
+    quota_extra: { reset_cycle: "monthly" },
+    models: [
+      {
+        id: "claude-sonnet-4-5",
+        alias: "sonnet",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "anthropic",
+        context_window: 200000,
+      },
+    ],
+  },
+};
+
+const ALL_CAPABILITIES = ["coding", "text", "image_gen", "web_search", "video_gen"];
+const ALL_PROTOCOLS = ["openai", "anthropic", "volc_image", "web_search"];
+const PRIMARY_AVATARS = {
+  antigravity: "AG",
+  cursor: "CU",
+  "claude-code": "CC",
+  "claude-desktop": "CD",
 };
 
 let cachedOverview = null;
-let cachedSubscriptions = [];
-let cachedSubscriptionsLoaded = false;
+let cachedPlans = [];
+let cachedPlansLoaded = false;
+let cachedQuotasMap = new Map();
+let cachedPrimaryTools = [];
 let cachedToolsData = null;
 let cachedRunsData = null;
 let cachedUsageData = null;
 let cachedSystemData = null;
 let cachedRoutingState = null;
 let cachedDesktopStatus = null;
-let daemonOnline = true;
-let activeSection = "overview";
-let activeSubDialogEditId = null;
+
+let serviceOnline = true;
+let activeSection = "home";
+let activeActivityTab = "runs";
+let selectedPrimaryTransport = "stdio";
+let onboardingDismissed = false;
+
+let activePlanDialogEditId = null;
+let activePlanPresetExtra = null;
+let planJsonMode = false;
+let planEditorModels = [];
+let activeSecretDialogPlanName = null;
 let activeSwitchDialogTool = null;
 let activeLogDialogRunId = null;
+let pendingDeletePlan = null;
+
+const loadSeq = {
+  home: 0,
+  plans: 0,
+  primary: 0,
+  cli: 0,
+  activity: 0,
+  settings: 0,
+  routing: 0,
+};
 
 function esc(value) {
   return String(value ?? "")
@@ -57,6 +180,40 @@ function translateStatus(status) {
   return translated === key ? status : translated;
 }
 
+function translateCapability(cap) {
+  const key = `cap.${cap}`;
+  const translated = t(key);
+  return translated === key ? cap : translated;
+}
+
+function translateProvider(providerType) {
+  const key = `provider.${providerType}`;
+  const translated = t(key);
+  return translated === key ? providerType : translated;
+}
+
+function translateSource(kind) {
+  const key = `source.${kind}`;
+  const translated = t(key);
+  return translated === key ? kind : translated;
+}
+
+function parseKeychainRef(secretRef, fallbackAccount = "") {
+  const match = /^keychain:([^/]+)\/(.+)$/.exec(String(secretRef || "").trim());
+  if (match) {
+    return { service: match[1], account: match[2] };
+  }
+  return { service: "loa", account: fallbackAccount };
+}
+
+function slugifyId(name) {
+  const slug = String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug;
+}
+
 const IS_TAURI = Boolean(window.__TAURI_INTERNALS__);
 const API_BASE =
   IS_TAURI || window.location.protocol === "tauri:" || window.location.protocol === "file:"
@@ -78,9 +235,50 @@ async function api(url, opts = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    const issueDetail =
+      Array.isArray(data.issues) && data.issues.length > 0
+        ? data.issues
+            .map((issue) => {
+              const pathStr =
+                Array.isArray(issue.path) && issue.path.length > 0
+                  ? `${issue.path.join(".")}: `
+                  : "";
+              return `${pathStr}${issue.message}`;
+            })
+            .join("; ")
+        : "";
+    const msg = data.error
+      ? issueDetail
+        ? `${data.error} — ${issueDetail}`
+        : data.error
+      : `HTTP ${res.status}`;
+    throw new Error(msg);
   }
   return data;
+}
+
+function setDialogError(dialogId, message) {
+  const box = document.getElementById(`${dialogId}-error`);
+  if (!box) return;
+  if (message) {
+    box.textContent = message;
+    box.hidden = false;
+  } else {
+    box.textContent = "";
+    box.hidden = true;
+  }
+}
+
+async function withBusyButton(btn, fn) {
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  btn.setAttribute("aria-busy", "true");
+  try {
+    return await fn();
+  } finally {
+    btn.disabled = false;
+    btn.removeAttribute("aria-busy");
+  }
 }
 
 let toastTimer = null;
@@ -99,26 +297,29 @@ function updateSectionHeader(section = activeSection) {
   const [titleKey, subtitleKey] = SECTION_KEYS[section] || [];
   document.getElementById("page-title").textContent = titleKey ? t(titleKey) : "LOA";
   document.getElementById("page-subtitle").textContent = subtitleKey ? t(subtitleKey) : "";
+  const syncBtn = document.getElementById("btn-sync-quotas");
+  if (syncBtn) {
+    syncBtn.hidden = section !== "home" && section !== "plans";
+  }
 }
 
-function updateDaemonBadge() {
-  const dot = document.getElementById("daemon-dot");
-  const label = document.getElementById("daemon-status-label");
+function updateServiceBadge() {
+  const dot = document.getElementById("service-dot");
+  const label = document.getElementById("service-status-label");
   if (dot) {
-    dot.className = `status-dot ${daemonOnline ? "ok" : "err"}`;
+    dot.className = `status-dot ${serviceOnline ? "ok" : "err"}`;
   }
   if (label) {
-    label.textContent = t(daemonOnline ? "daemon.online" : "daemon.offline");
+    label.textContent = t(serviceOnline ? "service.online" : "service.offline");
   }
   if (cachedOverview) {
-    document.getElementById("daemon-meta").textContent = t("daemon.meta", {
+    document.getElementById("service-meta").textContent = t("service.meta", {
       host: cachedOverview.daemon.baseUrl.replace(/^http:\/\//, ""),
       pid: cachedOverview.daemon.pid,
     });
   }
 }
 
-// Safari fallback for <dialog closedby="any">
 function installDialogLightDismissFallback() {
   if ("closedBy" in HTMLDialogElement.prototype) return;
   const outside = (e, dialog) => {
@@ -139,22 +340,18 @@ function installDialogLightDismissFallback() {
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.addEventListener("close", () => {
     dialog.returnValue = "";
+    setDialogError(dialog.id, "");
+    if (dialog.id === "confirm-dialog") {
+      pendingDeletePlan = null;
+    }
+    if (dialog.id === "secret-dialog") {
+      activeSecretDialogPlanName = null;
+    }
   });
 }
 
-document.addEventListener("click", (e) => {
-  const closeId = e.target.closest("[data-close-dialog]")?.getAttribute("data-close-dialog");
-  if (closeId) {
-    document.getElementById(closeId)?.close();
-    return;
-  }
-  const jumpTarget = e.target.closest("[data-jump]")?.getAttribute("data-jump");
-  if (jumpTarget) {
-    switchSection(jumpTarget);
-  }
-});
-
 function switchSection(section) {
+  if (!SECTION_KEYS[section]) return;
   activeSection = section;
   for (const btn of document.querySelectorAll(".nav-btn")) {
     const isCurrent = btn.getAttribute("data-section") === section;
@@ -174,80 +371,17 @@ for (const btn of document.querySelectorAll(".nav-btn")) {
   });
 }
 
-function renderOverview(data) {
-  if (!data) return;
-  document.getElementById("sidebar-version").textContent = `v${data.version}`;
-  updateDaemonBadge();
-  document.getElementById("ledger-path-label").textContent = `${data.ledgerBackend.toUpperCase()} · ${data.ledgerPath}`;
+// ---------- Friendly Quota & Error Rendering ----------
 
-  const readyTools = data.tools.filter((tool) => tool.installed).length;
-  const activeStatic = Object.keys(data.staticProfiles || {}).length;
-  const kpis = [
-    {
-      label: t("overview.kpi.totalRequests"),
-      value: fmtNumber(data.totals.requests),
-      sub: t("overview.kpi.totalRequestsSub", {
-        ok: fmtNumber(data.totals.succeeded),
-        err: fmtNumber(data.totals.failed),
-      }),
-    },
-    {
-      label: t("overview.kpi.totalTokens"),
-      value: fmtNumber(data.totals.totalTokens),
-      sub: t("overview.kpi.totalTokensSub", {
-        input: fmtNumber(data.totals.inputTokens),
-        output: fmtNumber(data.totals.outputTokens),
-      }),
-    },
-    {
-      label: t("overview.kpi.generatedImages"),
-      value: fmtNumber(data.totals.generatedImages),
-      sub: t("overview.kpi.generatedImagesSub"),
-    },
-    {
-      label: t("overview.kpi.localCliTools"),
-      value: `${readyTools} / ${data.tools.length}`,
-      sub: t("overview.kpi.localCliToolsSub", { count: activeStatic }),
-    },
-  ];
-
-  document.getElementById("overview-kpis").innerHTML = kpis
-    .map(
-      (k) => `
-      <div class="kpi-card">
-        <div class="kpi-label">${esc(k.label)}</div>
-        <div class="kpi-value">${esc(k.value)}</div>
-        <div class="kpi-sub">${esc(k.sub)}</div>
-      </div>`
-    )
-    .join("");
-
-  document.getElementById("overview-quotas").innerHTML = data.quotas
-    .map((q) => renderQuotaCard(q))
-    .join("");
-
-  renderRunsTable("overview-recent-runs", data.recentRuns, true);
-}
-
-async function loadOverview(forceRefreshQuota = false) {
-  if (forceRefreshQuota) {
-    await api("/api/quotas?refresh=1");
-  }
-  const data = await api("/api/overview");
-  daemonOnline = true;
-  cachedOverview = data;
-  renderOverview(data);
-}
-
-function renderQuotaCard(q) {
-  const accuracyBadge =
-    q.accuracy === "api_exact"
-      ? `<span class="badge ok">${esc(t("quota.apiExact"))}</span>`
-      : `<span class="badge warn">${esc(t("quota.localEstimated"))}</span>`;
-
-  const windowsHtml =
-    q.health && q.health.windows && q.health.windows.length > 0
-      ? q.health.windows
+function renderFriendlyQuotaBlock(
+  quota,
+  { secretAvailable, planId, planName, secretRef, showSetKeyButton = true }
+) {
+  const hasWindows = quota?.health?.windows && quota.health.windows.length > 0;
+  if (hasWindows) {
+    return `
+      <div class="quota-block">
+        ${quota.health.windows
           .map((w) => {
             const pct = Math.round(w.remainingRatio * 100);
             const cls = pct <= 15 ? "err" : pct <= 40 ? "warn" : "ok";
@@ -268,126 +402,476 @@ function renderQuotaCard(q) {
                 </div>
               </div>`;
           })
-          .join("")
-      : `<p class="muted">${esc(q.remoteError || t("quota.cycleFallback", { cycle: q.resetCycle }))}</p>`;
+          .join("")}
+      </div>`;
+  }
 
-  const localUsageHtml = t("quota.localUsage", {
-    reqs: esc(fmtNumber(q.localUsage.requests)),
-    tokens: esc(fmtNumber(q.localUsage.totalTokens)),
-    imgs: esc(fmtNumber(q.localUsage.generatedImages)),
-  });
+  const rawErr = quota?.remoteError || "";
+  const isMissingKey =
+    secretAvailable === false ||
+    /keychain|secret|not found in the keychain|environment variable/i.test(rawErr);
+  const isArkcli = /arkcli/i.test(rawErr);
 
-  return `
-    <article class="card">
-      <div class="card-head">
-        <div>
-          <h3 class="card-title">${esc(q.displayName)}</h3>
-          <div class="card-id">${esc(q.subscriptionId)}</div>
+  if (isMissingKey) {
+    return `
+      <div class="friendly-notice err">
+        <div class="friendly-notice-row">
+          <span class="friendly-notice-text">${esc(t("quota.friendlyMissingKey"))}</span>
+          ${
+            showSetKeyButton
+              ? `<button type="button" class="btn sm primary" data-set-secret-plan="${esc(planId)}" data-set-secret-name="${esc(planName)}" data-set-secret-ref="${esc(secretRef || "")}">
+                   ${esc(t("quota.setKeyNow"))}
+                 </button>`
+              : ""
+          }
         </div>
-        ${accuracyBadge}
-      </div>
-      ${windowsHtml}
-      <div class="muted">${localUsageHtml}</div>
-    </article>`;
+        ${
+          rawErr
+            ? `<details class="tech-details">
+                 <summary>${esc(t("quota.techDetails"))}</summary>
+                 <div class="tech-details-body">${esc(rawErr)}</div>
+               </details>`
+            : ""
+        }
+      </div>`;
+  }
+
+  if (rawErr) {
+    const friendlyText = isArkcli
+      ? t("quota.friendlyArkcli")
+      : t("quota.friendlyRemoteUnavailable");
+    return `
+      <div class="friendly-notice warn">
+        <span class="friendly-notice-text">${esc(friendlyText)}</span>
+        <details class="tech-details">
+          <summary>${esc(t("quota.techDetails"))}</summary>
+          <div class="tech-details-body">${esc(rawErr)}</div>
+        </details>
+      </div>`;
+  }
+
+  return `<p class="muted" style="margin: 0;">${esc(
+    t("quota.cycleFallback", { cycle: quota?.resetCycle || "monthly" })
+  )}</p>`;
 }
 
-function renderSubscriptions() {
-  if (!cachedSubscriptionsLoaded) return;
-  const container = document.getElementById("subscriptions-list");
+// ---------- HOME ----------
 
-  if (cachedSubscriptions.length === 0) {
-    container.innerHTML = `<div class="card"><p class="muted">${esc(t("subs.empty"))}</p></div>`;
+function renderOnboarding(data) {
+  const container = document.getElementById("onboarding-card");
+  if (!data || onboardingDismissed) {
+    container.hidden = true;
     return;
   }
 
-  container.innerHTML = cachedSubscriptions
-    .map((s) => {
-      const secretBadge = !s.enabled
-        ? `<span class="badge">${esc(t("subs.badge.disabled"))}</span>`
-        : s.secretStatus.available
-          ? `<span class="badge ok">${esc(t("subs.badge.secretReady"))}</span>`
-          : `<span class="badge err">${esc(t("subs.badge.missingSecret"))}</span>`;
+  const readyPlans = (data.quotas || []).filter(
+    (q) => q.enabled !== false && q.secretStatus?.available
+  );
+  const missingKeyPlan = (data.quotas || []).find(
+    (q) => q.enabled !== false && !q.secretStatus?.available
+  );
+  const connectedPrimary = (data.primaryTools || []).filter((p) => p.mcpSynced);
+  const installedCli = (data.tools || []).filter((tool) => tool.installed);
 
-      const models = (s.models || [])
-        .map(
-          (m) =>
-            `<span class="badge">${esc(m.id)}${m.alias ? ` (${esc(m.alias)})` : ""} · ${esc(
-              (m.capabilities || []).join("/")
-            )}</span>`
-        )
+  const step1Done = readyPlans.length > 0;
+  const step2Done = connectedPrimary.length > 0;
+  const step3Done = installedCli.length > 0;
+  const doneCount = [step1Done, step2Done, step3Done].filter(Boolean).length;
+
+  if (doneCount === 3) {
+    container.hidden = true;
+    return;
+  }
+
+  const step1ActionHtml = step1Done
+    ? `<span class="badge ok">${esc(t("home.stepDone"))}</span>`
+    : missingKeyPlan
+      ? `<button type="button" class="btn sm primary" data-set-secret-plan="${esc(missingKeyPlan.subscriptionId)}" data-set-secret-name="${esc(missingKeyPlan.displayName)}" data-set-secret-ref="${esc(missingKeyPlan.secretRef || "")}">${esc(t("home.step1Action"))}</button>`
+      : `<button type="button" class="btn sm primary" data-jump="plans">${esc(t("home.step1Action"))}</button>`;
+
+  const step2ActionHtml = step2Done
+    ? `<span class="badge ok">${esc(t("home.stepDone"))}</span>`
+    : `<button type="button" class="btn sm primary" data-jump="primary">${esc(t("home.step2Action"))}</button>`;
+
+  const step3ActionHtml = step3Done
+    ? `<span class="badge ok">${esc(t("home.stepDone"))}</span>`
+    : `<button type="button" class="btn sm secondary" data-jump="cli">${esc(t("home.step3Action"))}</button>`;
+
+  container.innerHTML = `
+    <div class="onboarding-head">
+      <div>
+        <h2>${esc(t("home.onboardingTitle", { done: doneCount, total: 3 }))}</h2>
+        <p class="section-desc">${esc(t("home.onboardingSubtitle"))}</p>
+      </div>
+      <button type="button" class="btn sm ghost" id="btn-dismiss-onboarding">${esc(t("actions.dismiss"))}</button>
+    </div>
+    <div class="onboarding-steps">
+      <div class="step-card ${step1Done ? "done" : ""}">
+        <div class="step-head">
+          <span class="step-num">${step1Done ? "✓" : "1"}</span>
+          <span class="step-title">${esc(t("home.step1Title"))}</span>
+        </div>
+        <p class="step-desc">${esc(
+          step1Done
+            ? t("home.step1DescReady", { count: readyPlans.length })
+            : t("home.step1DescTodo")
+        )}</p>
+        <div class="step-foot">${step1ActionHtml}</div>
+      </div>
+
+      <div class="step-card ${step2Done ? "done" : ""}">
+        <div class="step-head">
+          <span class="step-num">${step2Done ? "✓" : "2"}</span>
+          <span class="step-title">${esc(t("home.step2Title"))}</span>
+        </div>
+        <p class="step-desc">${esc(
+          step2Done
+            ? t("home.step2DescReady", { count: connectedPrimary.length })
+            : t("home.step2DescTodo")
+        )}</p>
+        <div class="step-foot">${step2ActionHtml}</div>
+      </div>
+
+      <div class="step-card ${step3Done ? "done" : ""}">
+        <div class="step-head">
+          <span class="step-num">${step3Done ? "✓" : "3"}</span>
+          <span class="step-title">${esc(t("home.step3Title"))}</span>
+        </div>
+        <p class="step-desc">${esc(
+          step3Done
+            ? t("home.step3DescReady", { count: installedCli.length })
+            : t("home.step3DescTodo")
+        )}</p>
+        <div class="step-foot">${step3ActionHtml}</div>
+      </div>
+    </div>`;
+  container.hidden = false;
+}
+
+function renderHome(data) {
+  if (!data) return;
+  document.getElementById("sidebar-version").textContent = `v${data.version}`;
+  updateServiceBadge();
+  renderOnboarding(data);
+
+  const quotas = data.quotas || [];
+  const readyPlansCount = quotas.filter((q) => q.enabled !== false && q.secretStatus?.available).length;
+  const missingKeyCount = quotas.filter((q) => q.enabled !== false && !q.secretStatus?.available).length;
+  const connectedPrimaryCount = (data.primaryTools || []).filter((p) => p.mcpSynced).length;
+  const installedCliCount = (data.tools || []).filter((tool) => tool.installed).length;
+
+  const kpis = [
+    {
+      label: t("home.kpi.readyPlans"),
+      value: `${readyPlansCount} / ${quotas.length}`,
+      sub: t("home.kpi.readyPlansSub", { total: quotas.length, missing: missingKeyCount }),
+    },
+    {
+      label: t("home.kpi.connectedApps"),
+      value: `${connectedPrimaryCount} / ${(data.primaryTools || []).length || 4}`,
+      sub: t("home.kpi.connectedAppsSub", { cliCount: installedCliCount }),
+    },
+    {
+      label: t("home.kpi.totalTokens"),
+      value: fmtNumber(data.totals.totalTokens),
+      sub: t("home.kpi.totalTokensSub", {
+        input: fmtNumber(data.totals.inputTokens),
+        output: fmtNumber(data.totals.outputTokens),
+      }),
+    },
+    {
+      label: t("home.kpi.totalCalls"),
+      value: fmtNumber(data.totals.requests),
+      sub: t("home.kpi.totalCallsSub", {
+        ok: fmtNumber(data.totals.succeeded),
+        err: fmtNumber(data.totals.failed),
+        imgs: fmtNumber(data.totals.generatedImages),
+      }),
+    },
+  ];
+
+  document.getElementById("home-kpis").innerHTML = kpis
+    .map(
+      (k) => `
+      <div class="kpi-card">
+        <div class="kpi-label">${esc(k.label)}</div>
+        <div class="kpi-value">${esc(k.value)}</div>
+        <div class="kpi-sub">${esc(k.sub)}</div>
+      </div>`
+    )
+    .join("");
+
+  const homeQuotasEl = document.getElementById("home-quotas");
+  if (quotas.length === 0) {
+    homeQuotasEl.innerHTML = `<div class="card"><p class="muted">${esc(t("plans.empty"))}</p></div>`;
+  } else {
+    homeQuotasEl.innerHTML = quotas
+      .map((q) => {
+        const badge =
+          q.accuracy === "api_exact"
+            ? `<span class="badge ok">${esc(t("quota.apiExact"))}</span>`
+            : `<span class="badge">${esc(t("quota.localEstimated"))}</span>`;
+        const localUsageHtml = t("quota.localUsage", {
+          reqs: esc(fmtNumber(q.localUsage.requests)),
+          tokens: esc(fmtNumber(q.localUsage.totalTokens)),
+          imgs: esc(fmtNumber(q.localUsage.generatedImages)),
+        });
+        return `
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h3 class="card-title">${esc(q.displayName)}</h3>
+                <div class="card-id">${esc(q.subscriptionId)}</div>
+              </div>
+              ${badge}
+            </div>
+            ${renderFriendlyQuotaBlock(q, {
+              secretAvailable: q.secretStatus?.available,
+              planId: q.subscriptionId,
+              planName: q.displayName,
+              secretRef: q.secretRef,
+            })}
+            <div class="muted">${localUsageHtml}</div>
+          </article>`;
+      })
+      .join("");
+  }
+
+  renderRunsTable("home-recent-runs", data.recentRuns, true);
+}
+
+async function loadHome(forceRefreshQuota = false) {
+  const seq = ++loadSeq.home;
+  if (forceRefreshQuota) {
+    await api("/api/quotas?refresh=1");
+  }
+  const data = await api("/api/overview");
+  if (seq !== loadSeq.home) return;
+  serviceOnline = true;
+  cachedOverview = data;
+  cachedPrimaryTools = data.primaryTools || cachedPrimaryTools;
+  cachedQuotasMap = new Map((data.quotas || []).map((q) => [q.subscriptionId, q]));
+  renderHome(data);
+}
+
+// ---------- PLANS & QUOTAS ----------
+
+function renderPlans() {
+  if (!cachedPlansLoaded) return;
+  const container = document.getElementById("plans-list");
+
+  if (cachedPlans.length === 0) {
+    container.innerHTML = `<div class="card"><p class="muted">${esc(t("plans.empty"))}</p></div>`;
+    return;
+  }
+
+  container.innerHTML = cachedPlans
+    .map((plan) => {
+      const quota = cachedQuotasMap.get(plan.id);
+      const statusBadge = !plan.enabled
+        ? `<span class="badge">${esc(t("plans.badge.disabled"))}</span>`
+        : plan.secretStatus.available
+          ? `<span class="badge ok">${esc(t("plans.badge.ready"))}</span>`
+          : `<span class="badge err">${esc(t("plans.badge.missingKey"))}</span>`;
+
+      const modelsHtml = (plan.models || [])
+        .map((m) => {
+          const caps = (m.capabilities || []).map(translateCapability).join(" · ");
+          return `<span class="badge">${esc(m.id)}${caps ? ` (${esc(caps)})` : ""}</span>`;
+        })
         .join("");
+
+      const quotaBlock = quota
+        ? renderFriendlyQuotaBlock(quota, {
+            secretAvailable: plan.secretStatus.available,
+            planId: plan.id,
+            planName: plan.display_name,
+            secretRef: plan.auth.secret_ref,
+            showSetKeyButton: false,
+          })
+        : !plan.secretStatus.available
+          ? renderFriendlyQuotaBlock(null, {
+              secretAvailable: false,
+              planId: plan.id,
+              planName: plan.display_name,
+              secretRef: plan.auth.secret_ref,
+              showSetKeyButton: false,
+            })
+          : "";
+
+      const localUsageHtml = quota
+        ? `<div class="muted">${t("quota.localUsage", {
+            reqs: esc(fmtNumber(quota.localUsage.requests)),
+            tokens: esc(fmtNumber(quota.localUsage.totalTokens)),
+            imgs: esc(fmtNumber(quota.localUsage.generatedImages)),
+          })}</div>`
+        : "";
 
       return `
         <article class="card">
           <div class="card-head">
             <div>
-              <h3 class="card-title">${esc(s.display_name)}</h3>
-              <div class="card-id">${esc(s.id)} · ${esc(s.provider_type)}</div>
+              <h3 class="card-title">${esc(plan.display_name)}</h3>
+              <div class="card-id">${esc(translateProvider(plan.provider_type))} · ${esc(
+                t("plans.modelsCount", { count: (plan.models || []).length })
+              )}</div>
             </div>
-            ${secretBadge}
+            ${statusBadge}
           </div>
-          <div class="muted">${esc(t("subs.secretRefLabel"))} <code>${esc(s.auth.secret_ref)}</code></div>
-          <div class="muted">${esc(t("subs.quotaLabel"))} <code>${esc(s.quota.source)}</code> (${esc(s.quota.reset_cycle)})</div>
-          <div class="model-list">${models}</div>
+          ${quotaBlock}
+          ${localUsageHtml}
+          <div class="model-list">${modelsHtml}</div>
           <div class="card-actions">
-            <button type="button" class="btn sm secondary" data-toggle-sub="${esc(s.id)}">
-              ${esc(s.enabled ? t("actions.disable") : t("actions.enable"))}
+            <button type="button" class="btn sm ${plan.secretStatus.available ? "secondary" : "primary"}"
+              data-set-secret-plan="${esc(plan.id)}"
+              data-set-secret-name="${esc(plan.display_name)}"
+              data-set-secret-ref="${esc(plan.auth.secret_ref)}">
+              ${esc(plan.secretStatus.available ? t("plans.updateKeyBtn") : t("plans.setKeyBtn"))}
             </button>
-            <button type="button" class="btn sm secondary" data-edit-sub="${esc(s.id)}">${esc(t("actions.edit"))}</button>
-            <button type="button" class="btn sm danger" data-delete-sub="${esc(s.id)}">${esc(t("actions.delete"))}</button>
+            <button type="button" class="btn sm secondary" data-edit-plan="${esc(plan.id)}">${esc(
+              t("actions.edit")
+            )}</button>
+            <button type="button" class="btn sm secondary" data-toggle-plan="${esc(plan.id)}">
+              ${esc(plan.enabled ? t("actions.disable") : t("actions.enable"))}
+            </button>
+            <button type="button" class="btn sm danger" data-delete-plan="${esc(plan.id)}">${esc(
+              t("actions.delete")
+            )}</button>
           </div>
         </article>`;
     })
     .join("");
 }
 
-async function loadSubscriptions() {
-  const data = await api("/api/subscriptions");
-  cachedSubscriptions = data.subscriptions;
-  cachedSubscriptionsLoaded = true;
-  renderSubscriptions();
+async function loadPlans(forceRefreshQuota = false) {
+  const seq = ++loadSeq.plans;
+  const [subsData, quotasData] = await Promise.all([
+    api("/api/subscriptions"),
+    api(forceRefreshQuota ? "/api/quotas?refresh=1" : "/api/quotas"),
+  ]);
+  if (seq !== loadSeq.plans) return;
+  cachedPlans = subsData.subscriptions;
+  cachedPlansLoaded = true;
+  cachedQuotasMap = new Map((quotasData.quotas || []).map((q) => [q.subscriptionId, q]));
+  renderPlans();
 }
 
-function renderTools(toolsData) {
+// ---------- PRIMARY TOOLS ----------
+
+function renderPrimaryTools(list = cachedPrimaryTools) {
+  const container = document.getElementById("primary-tools-grid");
+  if (!list || list.length === 0) return;
+
+  container.innerHTML = list
+    .map((item) => {
+      const name = t(`primary.client.${item.id}.name`);
+      const desc = t(`primary.client.${item.id}.desc`);
+      const avatar = PRIMARY_AVATARS[item.id] || "AI";
+      const statusBadge = item.mcpSynced
+        ? `<span class="badge ok">${esc(t("primary.statusConnected"))}</span>`
+        : `<span class="badge">${esc(t("primary.statusNotConnected"))}</span>`;
+
+      const tags = [];
+      if (item.mcpSynced && item.transport) {
+        tags.push(
+          `<span class="badge accent">${esc(
+            t(item.transport === "http" ? "primary.modeTagHttp" : "primary.modeTagStdio")
+          )}</span>`
+        );
+      }
+      if (item.skillSynced) {
+        tags.push(`<span class="badge ok">${esc(t("primary.skillReady"))}</span>`);
+      }
+
+      return `
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title-row">
+              <div class="client-avatar ${item.mcpSynced ? "connected" : ""}" aria-hidden="true">${esc(avatar)}</div>
+              <div>
+                <h3 class="card-title">${esc(name)}</h3>
+                ${tags.length ? `<div class="inline-actions" style="margin-top: 4px;">${tags.join("")}</div>` : ""}
+              </div>
+            </div>
+            ${statusBadge}
+          </div>
+          <p class="muted" style="margin: 0;">${esc(desc)}</p>
+          <div class="card-meta-list">
+            <div>${esc(t("primary.configLabel"))} <code>${esc(item.mcpConfigPath)}</code></div>
+          </div>
+          <div class="card-actions">
+            <button type="button" class="btn sm ${item.mcpSynced ? "secondary" : "primary"}" data-sync-primary="${esc(item.id)}">
+              ${esc(item.mcpSynced ? t("primary.resyncBtn") : t("primary.connectBtn"))}
+            </button>
+          </div>
+        </article>`;
+    })
+    .join("");
+}
+
+async function loadPrimaryTools() {
+  const seq = ++loadSeq.primary;
+  const data = await api("/api/primary-tools");
+  if (seq !== loadSeq.primary) return;
+  cachedPrimaryTools = data.primaryTools || [];
+  renderPrimaryTools(cachedPrimaryTools);
+}
+
+// ---------- CLI TOOLS ----------
+
+function renderCliTools(toolsData = cachedToolsData) {
   if (!toolsData) return;
   const staticProfiles = toolsData.staticProfiles || {};
-  const container = document.getElementById("tools-list");
+  const container = document.getElementById("cli-tools-list");
 
   container.innerHTML = toolsData.tools
     .map((tool) => {
       const active = staticProfiles[tool.id];
       const installBadge = tool.installed
-        ? `<span class="badge ok">${esc(t("tools.badge.installed"))}</span>`
-        : `<span class="badge err">${esc(t("tools.badge.notFound"))}</span>`;
+        ? `<span class="badge ok">${esc(t("cli.badge.installed"))}</span>`
+        : `<span class="badge err">${esc(t("cli.badge.notFound"))}</span>`;
+      const descKey = `cli.desc.${tool.id}`;
+      const descText = t(descKey) === descKey ? "" : t(descKey);
+      const modeLabel = active
+        ? t(active.mode === "direct" ? "cli.modeDirect" : "cli.modeGateway")
+        : "";
+
       const activeBlock = active
         ? `
-          <div class="code-box">
-            <strong>${esc(t("tools.activeProfile", { mode: active.mode }))}</strong><br>
-            ${esc(active.subscriptionId)} / ${esc(active.modelId)}<br>
-            ${esc(t("tools.protocolLine", { client: active.clientProtocol, upstream: active.upstreamProtocol }))}<br>
-            ${esc(t("tools.targetLine", { path: active.targetConfigPath }))}
+          <div class="friendly-notice">
+            <span class="friendly-notice-text">${esc(t("cli.activeTitle", { mode: modeLabel }))}</span>
+            <div class="card-meta-list">
+              <div><strong>${esc(active.subscriptionId)}</strong> / <code>${esc(active.modelId)}</code></div>
+              <div>${esc(t("cli.targetLine", { path: active.targetConfigPath }))}</div>
+            </div>
           </div>`
-        : `<p class="muted">${esc(t("tools.noOverride"))}</p>`;
+        : `<p class="muted" style="margin: 0;">${esc(t("cli.noOverride"))}</p>`;
 
       return `
         <article class="card">
           <div class="card-head">
             <div>
               <h3 class="card-title">${esc(tool.id)}</h3>
-              <div class="card-id">${esc(tool.version || tool.error || "")}</div>
+              <div class="card-id">${esc(tool.installed ? tool.version || "" : t("cli.notDetected"))}</div>
             </div>
             ${installBadge}
           </div>
-          <div class="muted">${esc(t("tools.binaryLabel"))} <code>${esc(tool.binaryPath || t("tools.notDetected"))}</code></div>
-          <div class="muted">${esc(t("tools.protocolsLabel"))} ${esc((tool.supportedProtocols || []).join(", "))}</div>
+          ${descText ? `<p class="muted" style="margin: 0;">${esc(descText)}</p>` : ""}
+          ${
+            tool.binaryPath
+              ? `<div class="card-meta-list"><div>${esc(t("cli.binaryLabel"))} <code>${esc(tool.binaryPath)}</code></div></div>`
+              : ""
+          }
           ${activeBlock}
           <div class="card-actions">
-            <button type="button" class="btn sm primary" data-open-switch="${esc(tool.id)}">
-              ${esc(active ? t("tools.changeProfile") : t("tools.applyProfile"))}
+            <button type="button" class="btn sm ${active ? "secondary" : "primary"}" data-open-switch="${esc(tool.id)}">
+              ${esc(active ? t("cli.changePlanBtn") : t("cli.setPlanBtn"))}
             </button>
             ${
               active
-                ? `<button type="button" class="btn sm danger" data-restore-switch="${esc(tool.id)}">${esc(t("tools.restoreOriginal"))}</button>`
+                ? `<button type="button" class="btn sm danger" data-restore-switch="${esc(tool.id)}">${esc(
+                    t("cli.restoreBtn")
+                  )}</button>`
                 : ""
             }
           </div>
@@ -396,55 +880,38 @@ function renderTools(toolsData) {
     .join("");
 }
 
-async function loadTools() {
+async function loadCliTools() {
+  const seq = ++loadSeq.cli;
   const [toolsData, subsData] = await Promise.all([api("/api/tools"), api("/api/subscriptions")]);
-  cachedSubscriptions = subsData.subscriptions;
-  cachedSubscriptionsLoaded = true;
+  if (seq !== loadSeq.cli) return;
+  cachedPlans = subsData.subscriptions;
+  cachedPlansLoaded = true;
   cachedToolsData = toolsData;
-  renderTools(toolsData);
+  renderCliTools(toolsData);
 }
 
-function renderUsageTable(usageData) {
-  if (!usageData) return;
-  const usageBody = document.getElementById("usage-table-body");
-  if (!usageData.records || usageData.records.length === 0) {
-    usageBody.innerHTML = `<tr><td colspan="8" class="muted">${esc(t("table.emptyUsage"))}</td></tr>`;
-    return;
-  }
-  usageBody.innerHTML = usageData.records
-    .map(
-      (r) => `
-      <tr>
-        <td>${esc(fmtTime(r.timestamp))}</td>
-        <td><span class="badge">${esc(r.kind)}</span></td>
-        <td>${esc(r.subscriptionId)}</td>
-        <td><code>${esc(r.modelId)}</code></td>
-        <td>${esc(r.protocol)}</td>
-        <td><span class="badge ${r.status === "ok" ? "ok" : "err"}">${esc(translateStatus(r.status))}</span></td>
-        <td>${esc(fmtNumber(r.totalTokens))}${r.generatedImages ? esc(t("table.imgSuffix", { count: r.generatedImages })) : ""}</td>
-        <td>${esc(fmtDuration(r.latencyMs))}</td>
-      </tr>`
-    )
-    .join("");
-}
-
-async function loadRunsAndUsage() {
-  const [runsData, usageData] = await Promise.all([
-    api("/api/runs?limit=50"),
-    api("/api/usage?limit=50"),
-  ]);
-  cachedRunsData = runsData;
-  cachedUsageData = usageData;
-  renderRunsTable("runs-table-body", runsData.runs, false);
-  renderUsageTable(usageData);
-}
+// ---------- ACTIVITY ----------
 
 function renderRunsTable(tbodyId, runs, compact) {
   const tbody = document.getElementById(tbodyId);
+  if (!tbody) return;
   if (!runs || runs.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="${compact ? 7 : 8}" class="muted">${esc(t("table.emptyRuns"))}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${compact ? 7 : 8}" class="muted">${esc(
+      t("table.emptyRuns")
+    )}</td></tr>`;
     return;
   }
+
+  const lblTaskId = esc(t("table.taskId"));
+  const lblTime = esc(t("table.time"));
+  const lblTool = esc(t("table.tool"));
+  const lblPlanModel = esc(t("table.planModel"));
+  const lblStatus = esc(t("table.status"));
+  const lblChanged = esc(t("table.changedFiles"));
+  const lblTokens = esc(t("table.tokens"));
+  const lblDuration = esc(t("table.duration"));
+  const lblAction = esc(t("table.action"));
+  const lblLog = esc(t("table.log"));
 
   tbody.innerHTML = runs
     .map((r) => {
@@ -453,89 +920,112 @@ function renderRunsTable(tbodyId, runs, compact) {
       if (compact) {
         return `
           <tr>
-            <th><code>${esc(r.runId)}</code></th>
-            <td>${esc(r.tool)}</td>
-            <td>${esc(r.subscription)} / <code>${esc(r.model)}</code></td>
-            <td><span class="badge ${statusCls}">${esc(statusText)}</span></td>
-            <td>${esc(fmtNumber(r.totalTokens))}</td>
-            <td>${esc(fmtDuration(r.durationMs))}</td>
-            <td><button type="button" class="btn sm ghost" data-view-log="${esc(r.runId)}">${esc(t("actions.log"))}</button></td>
+            <th data-label="${lblTaskId}"><code>${esc(r.runId)}</code></th>
+            <td data-label="${lblTool}">${esc(r.tool)}</td>
+            <td data-label="${lblPlanModel}"><span>${esc(r.subscription)} / <code>${esc(r.model)}</code></span></td>
+            <td data-label="${lblStatus}"><span class="badge ${statusCls}">${esc(statusText)}</span></td>
+            <td data-label="${lblTokens}">${esc(fmtNumber(r.totalTokens))}</td>
+            <td data-label="${lblDuration}">${esc(fmtDuration(r.durationMs))}</td>
+            <td data-label="${lblAction}"><button type="button" class="btn sm ghost" data-view-log="${esc(r.runId)}">${esc(t("actions.log"))}</button></td>
           </tr>`;
       }
       return `
         <tr>
-          <th><code>${esc(r.runId)}</code></th>
-          <td>${esc(fmtTime(r.timestamp))}</td>
-          <td>${esc(r.tool)}</td>
-          <td>${esc(r.subscription)} / <code>${esc(r.model)}</code></td>
-          <td><span class="badge ${statusCls}">${esc(statusText)}</span></td>
-          <td>${r.changedFiles?.length ? esc(r.changedFiles.join(", ")) : "-"}</td>
-          <td>${esc(fmtNumber(r.totalTokens))}</td>
-          <td><button type="button" class="btn sm ghost" data-view-log="${esc(r.runId)}">${esc(t("actions.viewLog"))}</button></td>
+          <th data-label="${lblTaskId}"><code>${esc(r.runId)}</code></th>
+          <td data-label="${lblTime}">${esc(fmtTime(r.timestamp))}</td>
+          <td data-label="${lblTool}">${esc(r.tool)}</td>
+          <td data-label="${lblPlanModel}"><span>${esc(r.subscription)} / <code>${esc(r.model)}</code></span></td>
+          <td data-label="${lblStatus}"><span class="badge ${statusCls}">${esc(statusText)}</span></td>
+          <td data-label="${lblChanged}">${r.changedFiles?.length ? esc(r.changedFiles.join(", ")) : "-"}</td>
+          <td data-label="${lblTokens}">${esc(fmtNumber(r.totalTokens))}</td>
+          <td data-label="${lblLog}"><button type="button" class="btn sm ghost" data-view-log="${esc(r.runId)}">${esc(t("actions.viewLog"))}</button></td>
         </tr>`;
     })
     .join("");
 }
 
-function renderSystem(data) {
-  if (!data) return;
-  const items = [
-    [t("system.kv.version"), `v${data.version}`],
-    [t("system.kv.runtime"), `Node ${data.nodeVersion} (${data.platform}/${data.arch})`],
-    [t("system.kv.daemonEndpoint"), data.baseUrl],
-    [t("system.kv.mcpHttp"), data.mcpHttpUrl],
-    [t("system.kv.installMethod"), data.install.installMethod],
-    [t("system.kv.upgradeCommand"), data.install.upgradeCommand],
-    [
-      t("system.kv.launchAgent"),
-      data.launchAgent.installed
-        ? t("system.kv.launchAgentInstalled", { path: data.launchAgent.path })
-        : t("system.kv.launchAgentNotInstalled"),
-    ],
-    [
-      t("system.kv.uptime"),
-      t("system.kv.uptimeValue", { sec: data.uptimeSec, pid: data.pid }),
-    ],
-  ];
-  document.getElementById("system-info-grid").innerHTML = items
+function renderUsageTable(usageData) {
+  if (!usageData) return;
+  const usageBody = document.getElementById("usage-table-body");
+  if (!usageBody) return;
+  const records = usageData.records || [];
+  document.getElementById("activity-usage-count").textContent = String(records.length);
+
+  if (records.length === 0) {
+    usageBody.innerHTML = `<tr><td colspan="7" class="muted">${esc(t("table.emptyUsage"))}</td></tr>`;
+    return;
+  }
+
+  const lblTime = esc(t("table.time"));
+  const lblSource = esc(t("table.source"));
+  const lblPlan = esc(t("table.plan"));
+  const lblModel = esc(t("table.model"));
+  const lblStatus = esc(t("table.status"));
+  const lblUsage = esc(t("table.usage"));
+  const lblLatency = esc(t("table.latency"));
+
+  usageBody.innerHTML = records
     .map(
-      ([k, v]) => `
-      <div class="kv-item">
-        <div class="k">${esc(k)}</div>
-        <div class="v">${esc(v)}</div>
-      </div>`
+      (r) => `
+      <tr>
+        <td data-label="${lblTime}">${esc(fmtTime(r.timestamp))}</td>
+        <td data-label="${lblSource}"><span class="badge">${esc(translateSource(r.kind))}</span></td>
+        <td data-label="${lblPlan}">${esc(r.subscriptionId)}</td>
+        <td data-label="${lblModel}"><code>${esc(r.modelId)}</code></td>
+        <td data-label="${lblStatus}"><span class="badge ${r.status === "ok" ? "ok" : "err"}">${esc(translateStatus(r.status))}</span></td>
+        <td data-label="${lblUsage}">${esc(fmtNumber(r.totalTokens))}${r.generatedImages ? esc(t("table.imgSuffix", { count: r.generatedImages })) : ""}</td>
+        <td data-label="${lblLatency}">${esc(fmtDuration(r.latencyMs))}</td>
+      </tr>`
     )
     .join("");
 }
 
-async function loadSystem() {
-  const data = await api("/api/system");
-  cachedSystemData = data;
-  renderSystem(data);
+function switchActivityTab(tab) {
+  activeActivityTab = tab;
+  for (const btn of document.querySelectorAll("[data-activity-tab]")) {
+    const isCurrent = btn.getAttribute("data-activity-tab") === tab;
+    btn.classList.toggle("active", isCurrent);
+    btn.setAttribute("aria-selected", isCurrent ? "true" : "false");
+  }
+  document.getElementById("activity-panel-runs").hidden = tab !== "runs";
+  document.getElementById("activity-panel-usage").hidden = tab !== "usage";
 }
 
-async function refreshSection(section) {
-  try {
-    if (section === "overview") await loadOverview(false);
-    else if (section === "subscriptions") await loadSubscriptions();
-    else if (section === "tools") await loadTools();
-    else if (section === "runs") await loadRunsAndUsage();
-    else if (section === "system") await loadSystem();
-    else if (section === "routing") await evaluateRouting();
-  } catch (err) {
-    showToast(err.message, "err");
-  }
+async function loadActivity() {
+  const seq = ++loadSeq.activity;
+  const [runsData, usageData] = await Promise.all([
+    api("/api/runs?limit=50"),
+    api("/api/usage?limit=50"),
+  ]);
+  if (seq !== loadSeq.activity) return;
+  cachedRunsData = runsData;
+  cachedUsageData = usageData;
+  document.getElementById("activity-runs-count").textContent = String((runsData.runs || []).length);
+  renderRunsTable("runs-table-body", runsData.runs, false);
+  renderUsageTable(usageData);
 }
+
+// ---------- ROUTING TEST ----------
 
 function renderRoutingResult(state) {
   if (!state) return;
   const resultBox = document.getElementById("routing-result");
   if (state.error) {
-    resultBox.innerHTML = `<div class="card"><span class="badge err">${esc(t("routing.noRoute"))}</span><p class="muted">${esc(state.error)}</p></div>`;
+    resultBox.innerHTML = `
+      <div class="card">
+        <div class="card-head">
+          <span class="badge err">${esc(t("routing.noRoute"))}</span>
+        </div>
+        <p class="muted" style="margin: 0;">${esc(t("routing.noRouteFriendly"))}</p>
+        <details class="tech-details">
+          <summary>${esc(t("quota.techDetails"))}</summary>
+          <div class="tech-details-body">${esc(state.error)}</div>
+        </details>
+      </div>`;
     return;
   }
 
-  const cards = state.decision.candidates
+  resultBox.innerHTML = state.decision.candidates
     .map((c, idx) => {
       const badge =
         idx === 0
@@ -565,10 +1055,10 @@ function renderRoutingResult(state) {
         </article>`;
     })
     .join("");
-  resultBox.innerHTML = cards;
 }
 
 async function evaluateRouting() {
+  const seq = ++loadSeq.routing;
   const form = document.getElementById("routing-form");
   const fd = new FormData(form);
   const params = new URLSearchParams({
@@ -582,11 +1072,244 @@ async function evaluateRouting() {
 
   try {
     const decision = await api(`/api/route?${params.toString()}`);
-    cachedRoutingState = { decision };
+    if (seq !== loadSeq.routing) return;
+    if (decision.error || !Array.isArray(decision.candidates) || decision.candidates.length === 0) {
+      cachedRoutingState = { error: decision.error || t("routing.noRoute") };
+    } else {
+      cachedRoutingState = { decision };
+    }
     renderRoutingResult(cachedRoutingState);
   } catch (err) {
+    if (seq !== loadSeq.routing) return;
     cachedRoutingState = { error: err.message };
     renderRoutingResult(cachedRoutingState);
+  }
+}
+
+// ---------- SETTINGS ----------
+
+function renderSettings(data = cachedSystemData) {
+  if (!data) return;
+
+  const summaryItems = [
+    [t("settings.kv.version"), `v${data.version}`],
+    [t("settings.kv.status"), t(serviceOnline ? "service.online" : "service.offline")],
+    [t("settings.kv.uptime"), t("settings.kv.uptimeValue", { sec: data.uptimeSec, pid: data.pid })],
+    [
+      t("settings.kv.launchAgent"),
+      data.launchAgent.installed
+        ? t("settings.kv.launchAgentInstalled", { path: data.launchAgent.path })
+        : t("settings.kv.launchAgentNotInstalled"),
+    ],
+  ];
+
+  const techItems = [
+    [t("settings.kv.runtime"), `Node ${data.nodeVersion} (${data.platform}/${data.arch})`],
+    [t("settings.kv.serviceUrl"), data.baseUrl],
+    [t("settings.kv.mcpHttp"), data.mcpHttpUrl],
+    [t("settings.kv.installMethod"), data.install.installMethod],
+    [t("settings.kv.upgradeCommand"), data.install.upgradeCommand],
+  ];
+  if (cachedOverview?.configPath) {
+    techItems.push([t("settings.kv.configPath"), cachedOverview.configPath]);
+  }
+  if (cachedOverview?.ledgerPath) {
+    techItems.push([t("settings.kv.ledgerPath"), cachedOverview.ledgerPath]);
+  }
+
+  const renderGrid = (items) =>
+    items
+      .map(
+        ([k, v]) => `
+        <div class="kv-item">
+          <div class="k">${esc(k)}</div>
+          <div class="v">${esc(v)}</div>
+        </div>`
+      )
+      .join("");
+
+  document.getElementById("settings-summary-grid").innerHTML = renderGrid(summaryItems);
+  document.getElementById("settings-tech-grid").innerHTML = renderGrid(techItems);
+}
+
+async function loadSettings() {
+  const seq = ++loadSeq.settings;
+  const data = await api("/api/system");
+  if (seq !== loadSeq.settings) return;
+  cachedSystemData = data;
+  renderSettings(data);
+}
+
+// ---------- VISUAL MODEL EDITOR IN PLAN DIALOG ----------
+
+function renderModelRows() {
+  const container = document.getElementById("model-rows-container");
+  if (!container) return;
+
+  container.innerHTML = planEditorModels
+    .map((m, idx) => {
+      const caps = new Set(m.capabilities || []);
+      const protoOptions = ALL_PROTOCOLS.map(
+        (p) =>
+          `<option value="${p}" ${m.preferred_protocol === p ? "selected" : ""}>${p}</option>`
+      ).join("");
+      const capChecks = ALL_CAPABILITIES.map(
+        (cap) => `
+          <label class="cap-check">
+            <input type="checkbox" name="model_${idx}_cap_${cap}" data-model-cap="${cap}" ${caps.has(cap) ? "checked" : ""}>
+            <span>${esc(translateCapability(cap))}</span>
+          </label>`
+      ).join("");
+
+      return `
+        <div class="model-row" data-model-index="${idx}">
+          <div class="model-row-grid">
+            <label class="field">
+              <span>${esc(t("dialog.plan.modelId"))}</span>
+              <input type="text" name="model_${idx}_id" data-model-field="id" value="${esc(m.id || "")}" placeholder="gpt-4.1" required>
+            </label>
+            <label class="field">
+              <span>${esc(t("dialog.plan.modelAlias"))}</span>
+              <input type="text" name="model_${idx}_alias" data-model-field="alias" value="${esc(m.alias || "")}" placeholder="gpt41">
+            </label>
+            <label class="field">
+              <span>${esc(t("dialog.plan.modelProtocol"))}</span>
+              <select name="model_${idx}_protocol" data-model-field="preferred_protocol">${protoOptions}</select>
+            </label>
+            <label class="field">
+              <span>${esc(t("dialog.plan.modelContext"))}</span>
+              <input type="number" name="model_${idx}_context" data-model-field="context_window" value="${esc(m.context_window || "")}" min="1024" step="1024" placeholder="128000">
+            </label>
+            <button type="button" class="btn sm danger" data-remove-model-row="${idx}" ${
+              planEditorModels.length <= 1 ? "disabled" : ""
+            }>${esc(t("dialog.plan.removeModel"))}</button>
+          </div>
+          <div class="model-row-caps">${capChecks}</div>
+        </div>`;
+    })
+    .join("");
+}
+
+function readModelRowsFromDom() {
+  const rows = document.querySelectorAll("#model-rows-container .model-row");
+  const result = [];
+  rows.forEach((row, idx) => {
+    const prev = planEditorModels[idx] || {};
+    const id = row.querySelector('[data-model-field="id"]').value.trim();
+    const alias = row.querySelector('[data-model-field="alias"]').value.trim();
+    const protocol = row.querySelector('[data-model-field="preferred_protocol"]').value;
+    const ctxRaw = row.querySelector('[data-model-field="context_window"]').value.trim();
+    const capabilities = Array.from(row.querySelectorAll("[data-model-cap]:checked")).map((el) =>
+      el.getAttribute("data-model-cap")
+    );
+    const model = {
+      ...prev,
+      id,
+      capabilities,
+      preferred_protocol: protocol,
+    };
+    if (alias) model.alias = alias;
+    else delete model.alias;
+    const ctxNum = Number(ctxRaw);
+    if (ctxRaw && Number.isFinite(ctxNum) && ctxNum > 0) {
+      model.context_window = Math.trunc(ctxNum);
+    } else {
+      delete model.context_window;
+    }
+    result.push(model);
+  });
+  return result;
+}
+
+function setPlanJsonMode(enabled) {
+  const toggleBtn = document.getElementById("btn-toggle-models-json");
+  const addBtn = document.getElementById("btn-add-model-row");
+  const rowsEl = document.getElementById("model-rows-container");
+  const jsonWrap = document.getElementById("models-json-wrapper");
+  const jsonInput = document.getElementById("models-json-input");
+
+  if (enabled) {
+    planEditorModels = readModelRowsFromDom();
+    jsonInput.value = JSON.stringify(planEditorModels, null, 2);
+    planJsonMode = true;
+    rowsEl.hidden = true;
+    jsonWrap.hidden = false;
+    addBtn.hidden = true;
+    toggleBtn.textContent = t("dialog.plan.switchToVisual");
+  } else {
+    try {
+      const parsed = JSON.parse(jsonInput.value || "[]");
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new Error(t("error.invalidModelsJson"));
+      }
+      planEditorModels = parsed;
+      setDialogError("plan-dialog", "");
+    } catch (err) {
+      setDialogError("plan-dialog", `${t("error.invalidModelsJson")} (${err.message})`);
+      return;
+    }
+    planJsonMode = false;
+    rowsEl.hidden = false;
+    jsonWrap.hidden = true;
+    addBtn.hidden = false;
+    toggleBtn.textContent = t("dialog.plan.switchToJson");
+    renderModelRows();
+  }
+}
+
+function applyPlanPreset(presetKey) {
+  const preset = PLAN_PRESETS[presetKey];
+  if (!preset) return;
+  const form = document.getElementById("plan-form");
+  form.elements["display_name"].value = preset.display_name;
+  form.elements["id"].value = preset.id;
+  form.elements["provider_type"].value = preset.provider_type;
+  form.elements["endpoint_openai"].value = preset.endpoint_openai || "";
+  form.elements["endpoint_anthropic"].value = preset.endpoint_anthropic || "";
+  form.elements["endpoint_image_gen"].value = preset.endpoint_image_gen || "";
+  form.elements["secret_ref"].value = `keychain:loa/${preset.id}`;
+  form.elements["quota_source"].value = preset.quota_source;
+  activePlanPresetExtra = preset.quota_extra ? { ...preset.quota_extra } : null;
+  planEditorModels = preset.models.map((m) => ({
+    ...m,
+    capabilities: [...m.capabilities],
+  }));
+  if (planJsonMode) {
+    document.getElementById("models-json-input").value = JSON.stringify(planEditorModels, null, 2);
+  } else {
+    renderModelRows();
+  }
+  setDialogError("plan-dialog", "");
+}
+
+function openSecretDialogForPlan({ planId, planName, secretRef }) {
+  const form = document.getElementById("secret-form");
+  form.reset();
+  const { service, account } = parseKeychainRef(secretRef, planId);
+  form.elements["account"].value = account || "";
+  form.elements["service"].value = service || "loa";
+  activeSecretDialogPlanName = planName || planId || null;
+  document.getElementById("secret-dialog-title").textContent = activeSecretDialogPlanName
+    ? t("dialog.secret.titleForPlan", { name: activeSecretDialogPlanName })
+    : t("dialog.secret.title");
+  document.getElementById("secret-advanced-details").open = !account;
+  setDialogError("secret-dialog", "");
+  document.getElementById("secret-dialog").showModal();
+}
+
+// ---------- SECTION REFRESH & RE-RENDER ----------
+
+async function refreshSection(section) {
+  try {
+    if (section === "home") await loadHome(false);
+    else if (section === "plans") await loadPlans(false);
+    else if (section === "primary") await loadPrimaryTools();
+    else if (section === "cli") await loadCliTools();
+    else if (section === "activity") await loadActivity();
+    else if (section === "settings") await loadSettings();
+    else if (section === "routing") await evaluateRouting();
+  } catch (err) {
+    showToast(err.message, "err");
   }
 }
 
@@ -596,15 +1319,15 @@ function renderDesktopStatusUI() {
   const out = document.getElementById("desktop-controls-output");
   if (autoBtn) {
     if (cachedDesktopStatus.unavailable) {
-      autoBtn.textContent = t("system.autostartUnavailable");
+      autoBtn.textContent = t("settings.autostartUnavailable");
     } else {
       autoBtn.textContent = t(
-        cachedDesktopStatus.autostartEnabled ? "system.autostartOn" : "system.autostartOff"
+        cachedDesktopStatus.autostartEnabled ? "settings.autostartOn" : "settings.autostartOff"
       );
     }
   }
   if (out && cachedDesktopStatus.cliSymlinkPath && !cachedDesktopStatus.customOutput) {
-    out.textContent = t("system.desktopStatusOutput", {
+    out.textContent = t("settings.desktopStatusOutput", {
       cliPath: cachedDesktopStatus.cliSymlinkPath,
       mode: cachedDesktopStatus.sidecarMode,
     });
@@ -614,23 +1337,40 @@ function renderDesktopStatusUI() {
 
 function rerenderLocalizedViews() {
   updateSectionHeader(activeSection);
-  updateDaemonBadge();
-  renderOverview(cachedOverview);
-  renderSubscriptions();
-  renderTools(cachedToolsData);
+  updateServiceBadge();
+  renderHome(cachedOverview);
+  renderPlans();
+  renderPrimaryTools(cachedPrimaryTools);
+  renderCliTools(cachedToolsData);
   if (cachedRunsData) {
     renderRunsTable("runs-table-body", cachedRunsData.runs, false);
   }
   renderUsageTable(cachedUsageData);
-  renderSystem(cachedSystemData);
+  renderSettings(cachedSystemData);
   renderRoutingResult(cachedRoutingState);
   renderDesktopStatusUI();
 
-  const subDialog = document.getElementById("sub-dialog");
-  if (subDialog?.open) {
-    document.getElementById("sub-dialog-title").textContent = activeSubDialogEditId
-      ? t("dialog.sub.editTitle", { id: activeSubDialogEditId })
-      : t("dialog.sub.addTitle");
+  const planDialog = document.getElementById("plan-dialog");
+  if (planDialog?.open) {
+    const existing = activePlanDialogEditId
+      ? cachedPlans.find((p) => p.id === activePlanDialogEditId)
+      : null;
+    document.getElementById("plan-dialog-title").textContent = existing
+      ? t("dialog.plan.editTitle", { name: existing.display_name })
+      : t("dialog.plan.addTitle");
+    if (!planJsonMode) {
+      planEditorModels = readModelRowsFromDom();
+      renderModelRows();
+    }
+    document.getElementById("btn-toggle-models-json").textContent = t(
+      planJsonMode ? "dialog.plan.switchToVisual" : "dialog.plan.switchToJson"
+    );
+  }
+  const secretDialog = document.getElementById("secret-dialog");
+  if (secretDialog?.open) {
+    document.getElementById("secret-dialog-title").textContent = activeSecretDialogPlanName
+      ? t("dialog.secret.titleForPlan", { name: activeSecretDialogPlanName })
+      : t("dialog.secret.title");
   }
   const switchDialog = document.getElementById("switch-dialog");
   if (switchDialog?.open && activeSwitchDialogTool) {
@@ -644,9 +1384,67 @@ function rerenderLocalizedViews() {
       runId: activeLogDialogRunId,
     });
   }
+  const confirmDialog = document.getElementById("confirm-dialog");
+  if (confirmDialog?.open && pendingDeletePlan) {
+    document.getElementById("confirm-dialog-title").textContent = t(
+      "dialog.confirm.deletePlanTitle"
+    );
+    document.getElementById("confirm-dialog-message").textContent = t(
+      "dialog.confirm.deletePlanDesc",
+      { name: pendingDeletePlan.name }
+    );
+  }
 }
 
-// Language switcher wiring
+// ---------- GLOBAL EVENT DELEGATION ----------
+
+document.addEventListener("click", async (e) => {
+  const closeId = e.target.closest("[data-close-dialog]")?.getAttribute("data-close-dialog");
+  if (closeId) {
+    document.getElementById(closeId)?.close();
+    return;
+  }
+
+  if (e.target.closest("#btn-dismiss-onboarding")) {
+    onboardingDismissed = true;
+    document.getElementById("onboarding-card").hidden = true;
+    return;
+  }
+
+  const jumpTarget = e.target.closest("[data-jump]")?.getAttribute("data-jump");
+  if (jumpTarget) {
+    switchSection(jumpTarget);
+    return;
+  }
+
+  const secretBtn = e.target.closest("[data-set-secret-plan]");
+  if (secretBtn) {
+    openSecretDialogForPlan({
+      planId: secretBtn.getAttribute("data-set-secret-plan") || "",
+      planName: secretBtn.getAttribute("data-set-secret-name") || "",
+      secretRef: secretBtn.getAttribute("data-set-secret-ref") || "",
+    });
+    return;
+  }
+
+  const runId = e.target.closest("[data-view-log]")?.getAttribute("data-view-log");
+  if (runId) {
+    try {
+      const data = await api(`/api/runs/${encodeURIComponent(runId)}/log`);
+      activeLogDialogRunId = runId;
+      document.getElementById("log-dialog-title").textContent = t("dialog.log.titleForRun", {
+        runId,
+      });
+      document.getElementById("log-dialog-meta").textContent = data.logPath;
+      document.getElementById("log-dialog-content").textContent = data.content;
+      document.getElementById("log-dialog").showModal();
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  }
+});
+
+// Language switcher
 document.getElementById("lang-select")?.addEventListener("change", (e) => {
   setLocale(e.target.value);
 });
@@ -655,184 +1453,428 @@ onLocaleChange(() => {
   rerenderLocalizedViews();
 });
 
-// Event wiring
-document.getElementById("btn-refresh-all").addEventListener("click", () => {
-  void refreshSection(activeSection);
+// Topbar actions
+document.getElementById("btn-refresh-all").addEventListener("click", (e) => {
+  void withBusyButton(e.currentTarget, () => refreshSection(activeSection));
 });
 
-document.getElementById("btn-refresh-quotas").addEventListener("click", async () => {
-  try {
-    await loadOverview(true);
-    showToast(t("toast.quotasRefreshed"));
-  } catch (err) {
-    showToast(err.message, "err");
-  }
+document.getElementById("btn-sync-quotas").addEventListener("click", (e) => {
+  void withBusyButton(e.currentTarget, async () => {
+    try {
+      await loadHome(true);
+      if (activeSection === "plans") {
+        await loadPlans(false);
+      }
+      showToast(t("toast.quotasRefreshed"));
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  });
 });
 
-document.getElementById("routing-form").addEventListener("submit", (e) => {
-  e.preventDefault();
-  void evaluateRouting();
-});
-
-document.getElementById("btn-open-secret-modal").addEventListener("click", () => {
-  document.getElementById("secret-form").reset();
-  document.getElementById("secret-dialog").showModal();
-});
-
+// Secret Dialog submit
 document.getElementById("secret-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const submitBtn = e.target.querySelector('button[type="submit"]');
   const fd = new FormData(e.target);
-  try {
-    const res = await api("/api/secrets", {
-      method: "POST",
-      body: JSON.stringify({
-        account: String(fd.get("account")).trim(),
-        service: String(fd.get("service")).trim(),
-        value: String(fd.get("value")),
-      }),
-    });
-    document.getElementById("secret-dialog").close();
-    showToast(t("toast.secretStored", { secretRef: res.secretRef }));
-    await loadSubscriptions();
-  } catch (err) {
-    showToast(err.message, "err");
-  }
+  setDialogError("secret-dialog", "");
+  await withBusyButton(submitBtn, async () => {
+    try {
+      await api("/api/secrets", {
+        method: "POST",
+        body: JSON.stringify({
+          account: String(fd.get("account")).trim(),
+          service: String(fd.get("service")).trim(),
+          value: String(fd.get("value")),
+        }),
+      });
+      document.getElementById("secret-dialog").close();
+      showToast(t("toast.secretStored"));
+      await Promise.all([loadHome(false), cachedPlansLoaded ? loadPlans(false) : Promise.resolve()]);
+    } catch (err) {
+      setDialogError("secret-dialog", err.message);
+    }
+  });
 });
 
-document.getElementById("btn-open-sub-modal").addEventListener("click", () => {
-  const form = document.getElementById("sub-form");
+// Plan Dialog: Open Add
+document.getElementById("btn-open-plan-modal").addEventListener("click", () => {
+  const form = document.getElementById("plan-form");
   form.reset();
   form.elements["id"].readOnly = false;
-  activeSubDialogEditId = null;
-  document.getElementById("sub-dialog-title").textContent = t("dialog.sub.addTitle");
-  document.getElementById("sub-dialog").showModal();
+  activePlanDialogEditId = null;
+  activePlanPresetExtra = null;
+  planJsonMode = false;
+  document.getElementById("plan-preset-section").hidden = false;
+  document.getElementById("plan-advanced-details").open = false;
+  document.getElementById("model-rows-container").hidden = false;
+  document.getElementById("models-json-wrapper").hidden = true;
+  document.getElementById("btn-add-model-row").hidden = false;
+  document.getElementById("btn-toggle-models-json").textContent = t("dialog.plan.switchToJson");
+  document.getElementById("plan-dialog-title").textContent = t("dialog.plan.addTitle");
+  applyPlanPreset("openai");
+  form.elements["display_name"].value = "";
+  form.elements["id"].value = "";
+  form.elements["secret_ref"].value = "";
+  setDialogError("plan-dialog", "");
+  document.getElementById("plan-dialog").showModal();
 });
 
-document.getElementById("sub-form").addEventListener("submit", async (e) => {
+// Plan Dialog: Presets & Auto-slug
+document.getElementById("plan-presets").addEventListener("click", (e) => {
+  const presetKey = e.target.closest("[data-preset]")?.getAttribute("data-preset");
+  if (presetKey) applyPlanPreset(presetKey);
+});
+
+document.getElementById("plan-form").elements["display_name"].addEventListener("input", (e) => {
+  if (activePlanDialogEditId) return;
+  const form = document.getElementById("plan-form");
+  const idInput = form.elements["id"];
+  if (!idInput.dataset.manual) {
+    const slug = slugifyId(e.target.value);
+    idInput.value = slug;
+    if (!form.elements["secret_ref"].dataset.manual) {
+      form.elements["secret_ref"].value = slug ? `keychain:loa/${slug}` : "";
+    }
+  }
+});
+
+document.getElementById("plan-form").elements["id"].addEventListener("input", (e) => {
+  e.target.dataset.manual = e.target.value ? "1" : "";
+  const form = document.getElementById("plan-form");
+  if (!form.elements["secret_ref"].dataset.manual) {
+    const val = e.target.value.trim();
+    form.elements["secret_ref"].value = val ? `keychain:loa/${val}` : "";
+  }
+});
+
+document.getElementById("plan-form").elements["secret_ref"].addEventListener("input", (e) => {
+  e.target.dataset.manual = e.target.value ? "1" : "";
+});
+
+document.getElementById("btn-add-model-row").addEventListener("click", () => {
+  planEditorModels = readModelRowsFromDom();
+  planEditorModels.push({
+    id: "",
+    alias: "",
+    capabilities: ["text", "coding"],
+    preferred_protocol: "openai",
+    context_window: 128000,
+  });
+  renderModelRows();
+});
+
+document.getElementById("model-rows-container").addEventListener("click", (e) => {
+  const removeIdx = e.target.closest("[data-remove-model-row]")?.getAttribute("data-remove-model-row");
+  if (removeIdx === null || removeIdx === undefined) return;
+  planEditorModels = readModelRowsFromDom();
+  if (planEditorModels.length <= 1) return;
+  planEditorModels.splice(Number(removeIdx), 1);
+  renderModelRows();
+});
+
+document.getElementById("btn-toggle-models-json").addEventListener("click", () => {
+  setPlanJsonMode(!planJsonMode);
+});
+
+// Plan Dialog: Submit
+document.getElementById("plan-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const fd = new FormData(e.target);
+  const form = e.target;
+  const submitBtn = form.querySelector('button[type="submit"]');
+  const fd = new FormData(form);
   const id = String(fd.get("id")).trim();
-  try {
-    const models = JSON.parse(String(fd.get("models_json")));
-    const endpoints = {};
-    const epOpenAi = String(fd.get("endpoint_openai") || "").trim();
-    const epAnthropic = String(fd.get("endpoint_anthropic") || "").trim();
-    const epImage = String(fd.get("endpoint_image_gen") || "").trim();
-    if (epOpenAi) endpoints.openai = epOpenAi;
-    if (epAnthropic) endpoints.anthropic = epAnthropic;
-    if (epImage) endpoints.image_gen = epImage;
+  const displayName = String(fd.get("display_name")).trim();
+  setDialogError("plan-dialog", "");
 
-    const existing = cachedSubscriptions.find((s) => s.id === id);
-    const payload = {
-      display_name: String(fd.get("display_name")).trim(),
-      provider_type: String(fd.get("provider_type")),
-      enabled: existing ? existing.enabled : true,
-      auth: { secret_ref: String(fd.get("secret_ref")).trim() },
-      endpoints,
-      quota: {
-        ...(existing?.quota || {}),
-        source: String(fd.get("quota_source")),
-        reset_cycle: existing?.quota?.reset_cycle || "monthly",
-      },
-      models,
-    };
-
-    await api(`/api/subscriptions/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    });
-    document.getElementById("sub-dialog").close();
-    showToast(t("toast.subSaved", { id }));
-    await loadSubscriptions();
-  } catch (err) {
-    showToast(err.message, "err");
-  }
-});
-
-document.getElementById("subscriptions-list").addEventListener("click", async (e) => {
-  const toggleId = e.target.closest("[data-toggle-sub]")?.getAttribute("data-toggle-sub");
-  if (toggleId) {
-    const sub = cachedSubscriptions.find((s) => s.id === toggleId);
-    if (!sub) return;
-    const { id, secretStatus, ...clean } = sub;
-    clean.enabled = !clean.enabled;
+  await withBusyButton(submitBtn, async () => {
     try {
-      await api(`/api/subscriptions/${encodeURIComponent(toggleId)}`, {
+      const existing = cachedPlans.find((p) => p.id === id);
+      if (!activePlanDialogEditId && existing) {
+        throw new Error(t("error.planAlreadyExists", { id }));
+      }
+
+      let models;
+      if (planJsonMode) {
+        try {
+          models = JSON.parse(String(fd.get("models_json") || "[]"));
+        } catch (parseErr) {
+          throw new Error(`${t("error.invalidModelsJson")} (${parseErr.message})`);
+        }
+      } else {
+        models = readModelRowsFromDom();
+      }
+
+      if (!Array.isArray(models) || models.length === 0) {
+        throw new Error(t("error.invalidModelsJson"));
+      }
+      for (const m of models) {
+        if (!m.id) {
+          throw new Error(t("error.invalidModelsJson"));
+        }
+        if (!Array.isArray(m.capabilities) || m.capabilities.length === 0) {
+          throw new Error(t("error.missingModelCap", { id: m.id }));
+        }
+      }
+
+      const endpoints = { ...(existing?.endpoints || {}) };
+      const epOpenAi = String(fd.get("endpoint_openai") || "").trim();
+      const epAnthropic = String(fd.get("endpoint_anthropic") || "").trim();
+      const epImage = String(fd.get("endpoint_image_gen") || "").trim();
+      if (epOpenAi) endpoints.openai = epOpenAi;
+      else delete endpoints.openai;
+      if (epAnthropic) endpoints.anthropic = epAnthropic;
+      else delete endpoints.anthropic;
+      if (epImage) endpoints.image_gen = epImage;
+      else delete endpoints.image_gen;
+
+      if (!endpoints.openai && !endpoints.anthropic && !endpoints.image_gen && !endpoints.web_search) {
+        document.getElementById("plan-advanced-details").open = true;
+        throw new Error(t("error.missingEndpoint"));
+      }
+
+      const secretRefRaw = String(fd.get("secret_ref") || "").trim();
+      const secretRef = secretRefRaw || `keychain:loa/${id}`;
+      const apiKeyValue = String(fd.get("api_key") || "").trim();
+
+      if (apiKeyValue) {
+        const { service, account } = parseKeychainRef(secretRef, id);
+        await api("/api/secrets", {
+          method: "POST",
+          body: JSON.stringify({
+            service,
+            account: account || id,
+            value: apiKeyValue,
+          }),
+        });
+      }
+
+      const payload = {
+        display_name: displayName,
+        provider_type: String(fd.get("provider_type")),
+        enabled: existing ? existing.enabled : true,
+        auth: {
+          ...(existing?.auth || {}),
+          secret_ref: secretRef,
+        },
+        endpoints,
+        quota: {
+          ...(activePlanPresetExtra || {}),
+          ...(existing?.quota || {}),
+          source: String(fd.get("quota_source")),
+          reset_cycle: existing?.quota?.reset_cycle || activePlanPresetExtra?.reset_cycle || "monthly",
+        },
+        models,
+      };
+
+      await api(`/api/subscriptions/${encodeURIComponent(id)}`, {
         method: "PUT",
-        body: JSON.stringify(clean),
+        body: JSON.stringify(payload),
       });
-      showToast(t(clean.enabled ? "toast.subEnabled" : "toast.subDisabled", { id: toggleId }));
-      await loadSubscriptions();
-    } catch (err) {
-      showToast(err.message, "err");
-    }
-    return;
-  }
 
-  const editId = e.target.closest("[data-edit-sub]")?.getAttribute("data-edit-sub");
-  if (editId) {
-    const sub = cachedSubscriptions.find((s) => s.id === editId);
-    if (!sub) return;
-    const form = document.getElementById("sub-form");
-    form.elements["id"].value = sub.id;
-    form.elements["id"].readOnly = true;
-    form.elements["display_name"].value = sub.display_name;
-    form.elements["provider_type"].value = sub.provider_type;
-    form.elements["secret_ref"].value = sub.auth.secret_ref;
-    form.elements["endpoint_openai"].value = sub.endpoints.openai || "";
-    form.elements["endpoint_anthropic"].value = sub.endpoints.anthropic || "";
-    form.elements["endpoint_image_gen"].value = sub.endpoints.image_gen || "";
-    form.elements["quota_source"].value = sub.quota.source;
-    form.elements["models_json"].value = JSON.stringify(sub.models, null, 2);
-    activeSubDialogEditId = sub.id;
-    document.getElementById("sub-dialog-title").textContent = t("dialog.sub.editTitle", {
-      id: sub.id,
+      document.getElementById("plan-dialog").close();
+      showToast(t("toast.planSaved", { name: displayName }));
+      await Promise.all([loadPlans(false), loadHome(false)]);
+    } catch (err) {
+      setDialogError("plan-dialog", err.message);
+    }
+  });
+});
+
+// Plans List Actions
+document.getElementById("plans-list").addEventListener("click", async (e) => {
+  const toggleBtn = e.target.closest("[data-toggle-plan]");
+  const toggleId = toggleBtn?.getAttribute("data-toggle-plan");
+  if (toggleId) {
+    const plan = cachedPlans.find((p) => p.id === toggleId);
+    if (!plan) return;
+    const { id, secretStatus, ...clean } = plan;
+    clean.enabled = !clean.enabled;
+    await withBusyButton(toggleBtn, async () => {
+      try {
+        await api(`/api/subscriptions/${encodeURIComponent(toggleId)}`, {
+          method: "PUT",
+          body: JSON.stringify(clean),
+        });
+        showToast(
+          t(clean.enabled ? "toast.planEnabled" : "toast.planDisabled", { name: plan.display_name })
+        );
+        await Promise.all([loadPlans(false), loadHome(false)]);
+      } catch (err) {
+        showToast(err.message, "err");
+      }
     });
-    document.getElementById("sub-dialog").showModal();
     return;
   }
 
-  const deleteId = e.target.closest("[data-delete-sub]")?.getAttribute("data-delete-sub");
+  const editId = e.target.closest("[data-edit-plan]")?.getAttribute("data-edit-plan");
+  if (editId) {
+    const plan = cachedPlans.find((p) => p.id === editId);
+    if (!plan) return;
+    const form = document.getElementById("plan-form");
+    form.reset();
+    form.elements["id"].value = plan.id;
+    form.elements["id"].readOnly = true;
+    form.elements["id"].dataset.manual = "1";
+    form.elements["display_name"].value = plan.display_name;
+    form.elements["provider_type"].value = plan.provider_type;
+    form.elements["secret_ref"].value = plan.auth.secret_ref;
+    form.elements["secret_ref"].dataset.manual = "1";
+    form.elements["endpoint_openai"].value = plan.endpoints?.openai || "";
+    form.elements["endpoint_anthropic"].value = plan.endpoints?.anthropic || "";
+    form.elements["endpoint_image_gen"].value = plan.endpoints?.image_gen || "";
+    form.elements["quota_source"].value = plan.quota?.source || "local_ledger";
+
+    activePlanDialogEditId = plan.id;
+    activePlanPresetExtra = null;
+    planJsonMode = false;
+    planEditorModels = (plan.models || []).map((m) => ({
+      ...m,
+      capabilities: [...(m.capabilities || [])],
+    }));
+
+    document.getElementById("plan-preset-section").hidden = true;
+    document.getElementById("plan-advanced-details").open = false;
+    document.getElementById("model-rows-container").hidden = false;
+    document.getElementById("models-json-wrapper").hidden = true;
+    document.getElementById("btn-add-model-row").hidden = false;
+    document.getElementById("btn-toggle-models-json").textContent = t("dialog.plan.switchToJson");
+    renderModelRows();
+    setDialogError("plan-dialog", "");
+    document.getElementById("plan-dialog-title").textContent = t("dialog.plan.editTitle", {
+      name: plan.display_name,
+    });
+    document.getElementById("plan-dialog").showModal();
+    return;
+  }
+
+  const deleteId = e.target.closest("[data-delete-plan]")?.getAttribute("data-delete-plan");
   if (deleteId) {
-    try {
-      await api(`/api/subscriptions/${encodeURIComponent(deleteId)}`, { method: "DELETE" });
-      showToast(t("toast.subDeleted", { id: deleteId }));
-      await loadSubscriptions();
-    } catch (err) {
-      showToast(err.message, "err");
-    }
+    const plan = cachedPlans.find((p) => p.id === deleteId);
+    pendingDeletePlan = { id: deleteId, name: plan?.display_name || deleteId };
+    setDialogError("confirm-dialog", "");
+    document.getElementById("confirm-dialog-title").textContent = t(
+      "dialog.confirm.deletePlanTitle"
+    );
+    document.getElementById("confirm-dialog-message").textContent = t(
+      "dialog.confirm.deletePlanDesc",
+      { name: pendingDeletePlan.name }
+    );
+    document.getElementById("confirm-dialog").showModal();
   }
 });
 
-// Static Switch modal wiring
-function populateSwitchModels(subId) {
-  const sub = cachedSubscriptions.find((s) => s.id === subId);
+document.getElementById("btn-confirm-action").addEventListener("click", async (e) => {
+  if (!pendingDeletePlan) return;
+  const target = pendingDeletePlan;
+  setDialogError("confirm-dialog", "");
+  await withBusyButton(e.currentTarget, async () => {
+    try {
+      await api(`/api/subscriptions/${encodeURIComponent(target.id)}`, { method: "DELETE" });
+      document.getElementById("confirm-dialog").close();
+      showToast(t("toast.planDeleted", { name: target.name }));
+      await Promise.all([loadPlans(false), loadHome(false)]);
+    } catch (err) {
+      setDialogError("confirm-dialog", err.message);
+    }
+  });
+});
+
+// Primary Tools Mode & Connect
+document.getElementById("primary-mode-segmented").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-transport]");
+  if (!btn) return;
+  selectedPrimaryTransport = btn.getAttribute("data-transport") || "stdio";
+  for (const el of document.querySelectorAll("#primary-mode-segmented .seg-btn")) {
+    el.classList.toggle("active", el === btn);
+  }
+});
+
+document.getElementById("primary-tools-grid").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-sync-primary]");
+  const target = btn?.getAttribute("data-sync-primary");
+  if (!target) return;
+  const out = document.getElementById("sync-primary-output");
+  await withBusyButton(btn, async () => {
+    try {
+      const data = await api("/api/sync-primary", {
+        method: "POST",
+        body: JSON.stringify({ target, transport: selectedPrimaryTransport }),
+      });
+      out.textContent = JSON.stringify(data.result, null, 2);
+      out.hidden = false;
+      showToast(t("toast.primarySynced", { target: t(`primary.client.${target}.name`) }));
+      await Promise.all([loadPrimaryTools(), loadHome(false)]);
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  });
+});
+
+// CLI Tools & Terminal Switch Modal
+function populateSwitchModels(subId, preferredModelId = null) {
+  const form = document.getElementById("switch-form");
+  const submitBtn = form.querySelector('button[type="submit"]');
   const modelSelect = document.getElementById("switch-model-select");
-  const models = (sub?.models || []).filter(
+  if (!subId) {
+    modelSelect.innerHTML = "";
+    if (submitBtn) submitBtn.disabled = true;
+    return;
+  }
+  const plan = cachedPlans.find((p) => p.id === subId);
+  const models = (plan?.models || []).filter(
     (m) => m.capabilities.includes("coding") || m.capabilities.includes("text")
   );
   modelSelect.innerHTML = models
-    .map((m) => `<option value="${esc(m.id)}">${esc(m.id)}${m.alias ? ` (${esc(m.alias)})` : ""}</option>`)
+    .map(
+      (m) =>
+        `<option value="${esc(m.id)}">${esc(m.id)}${m.alias ? ` (${esc(m.alias)})` : ""}</option>`
+    )
     .join("");
+  if (preferredModelId && models.some((m) => m.id === preferredModelId)) {
+    modelSelect.value = preferredModelId;
+  }
+  if (models.length === 0) {
+    setDialogError("switch-dialog", t("dialog.switch.noCompatibleModels"));
+    if (submitBtn) submitBtn.disabled = true;
+  } else {
+    setDialogError("switch-dialog", "");
+    if (submitBtn) submitBtn.disabled = false;
+  }
 }
 
 document.getElementById("switch-sub-select").addEventListener("change", (e) => {
   populateSwitchModels(e.target.value);
 });
 
-document.getElementById("tools-list").addEventListener("click", async (e) => {
+document.getElementById("cli-tools-list").addEventListener("click", async (e) => {
   const switchTool = e.target.closest("[data-open-switch]")?.getAttribute("data-open-switch");
   if (switchTool) {
     const form = document.getElementById("switch-form");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    form.reset();
     form.elements["toolId"].value = switchTool;
-    const enabledSubs = cachedSubscriptions.filter((s) => s.enabled);
+    const enabledPlans = cachedPlans.filter((p) => p.enabled);
     const subSelect = document.getElementById("switch-sub-select");
-    subSelect.innerHTML = enabledSubs
-      .map((s) => `<option value="${esc(s.id)}">${esc(s.display_name)} (${esc(s.id)})</option>`)
+    subSelect.innerHTML = enabledPlans
+      .map((p) => `<option value="${esc(p.id)}">${esc(p.display_name)}</option>`)
       .join("");
-    if (enabledSubs[0]) {
-      populateSwitchModels(enabledSubs[0].id);
+
+    const active = cachedToolsData?.staticProfiles?.[switchTool];
+    if (enabledPlans.length === 0) {
+      populateSwitchModels(null);
+      setDialogError("switch-dialog", t("dialog.switch.noEnabledPlans"));
+      if (submitBtn) submitBtn.disabled = true;
+    } else {
+      const initialSubId =
+        active && enabledPlans.some((p) => p.id === active.subscriptionId)
+          ? active.subscriptionId
+          : enabledPlans[0].id;
+      subSelect.value = initialSubId;
+      populateSwitchModels(initialSubId, active?.modelId || null);
+      form.elements["mode"].value = active?.mode === "direct" ? "direct" : "gateway";
     }
+
     activeSwitchDialogTool = switchTool;
     document.getElementById("switch-dialog-title").textContent = t("dialog.switch.titleForTool", {
       tool: switchTool,
@@ -841,110 +1883,92 @@ document.getElementById("tools-list").addEventListener("click", async (e) => {
     return;
   }
 
-  const restoreTool = e.target.closest("[data-restore-switch]")?.getAttribute("data-restore-switch");
+  const restoreBtn = e.target.closest("[data-restore-switch]");
+  const restoreTool = restoreBtn?.getAttribute("data-restore-switch");
   if (restoreTool) {
-    try {
-      await api(`/api/tools/${encodeURIComponent(restoreTool)}/static-profile`, { method: "DELETE" });
-      showToast(t("toast.profileRestored", { tool: restoreTool }));
-      await loadTools();
-    } catch (err) {
-      showToast(err.message, "err");
-    }
+    await withBusyButton(restoreBtn, async () => {
+      try {
+        await api(`/api/tools/${encodeURIComponent(restoreTool)}/static-profile`, {
+          method: "DELETE",
+        });
+        showToast(t("toast.profileRestored", { tool: restoreTool }));
+        await loadCliTools();
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    });
   }
 });
 
 document.getElementById("switch-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const submitBtn = e.target.querySelector('button[type="submit"]');
   const fd = new FormData(e.target);
   const toolId = String(fd.get("toolId"));
-  try {
-    const res = await api(`/api/tools/${encodeURIComponent(toolId)}/static-profile`, {
-      method: "POST",
-      body: JSON.stringify({
-        subscriptionId: String(fd.get("subscriptionId")),
-        modelId: String(fd.get("modelId")),
-        mode: String(fd.get("mode")),
-      }),
-    });
-    document.getElementById("switch-dialog").close();
-    showToast(
-      res.warning
-        ? t("toast.profileAppliedWarning", { tool: toolId, warning: res.warning })
-        : t("toast.profileApplied", { tool: toolId })
-    );
-    await loadTools();
-  } catch (err) {
-    showToast(err.message, "err");
-  }
-});
-
-// Log viewer modal
-document.addEventListener("click", async (e) => {
-  const runId = e.target.closest("[data-view-log]")?.getAttribute("data-view-log");
-  if (!runId) return;
-  try {
-    const data = await api(`/api/runs/${encodeURIComponent(runId)}/log`);
-    activeLogDialogRunId = runId;
-    document.getElementById("log-dialog-title").textContent = t("dialog.log.titleForRun", { runId });
-    document.getElementById("log-dialog-meta").textContent = data.logPath;
-    document.getElementById("log-dialog-content").textContent = data.content;
-    document.getElementById("log-dialog").showModal();
-  } catch (err) {
-    showToast(err.message, "err");
-  }
-});
-
-// Primary sync & update check
-document.getElementById("sync-primary-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const fd = new FormData(e.target);
-  const out = document.getElementById("sync-primary-output");
-  try {
-    const data = await api("/api/sync-primary", {
-      method: "POST",
-      body: JSON.stringify({
-        target: String(fd.get("target")),
-        transport: String(fd.get("transport")),
-      }),
-    });
-    out.textContent = JSON.stringify(data.result, null, 2);
-    out.hidden = false;
-    showToast(
-      t("toast.primarySynced", {
-        target: data.result.target,
-        transport: data.result.transport,
-      })
-    );
-  } catch (err) {
-    showToast(err.message, "err");
-  }
-});
-
-document.getElementById("btn-check-update").addEventListener("click", async () => {
-  const box = document.getElementById("update-check-box");
-  try {
-    const res = await api("/api/update-check");
-    box.textContent = JSON.stringify(res, null, 2);
-    box.hidden = false;
-    if (res.updateAvailable) {
+  setDialogError("switch-dialog", "");
+  await withBusyButton(submitBtn, async () => {
+    try {
+      const res = await api(`/api/tools/${encodeURIComponent(toolId)}/static-profile`, {
+        method: "POST",
+        body: JSON.stringify({
+          subscriptionId: String(fd.get("subscriptionId")),
+          modelId: String(fd.get("modelId")),
+          mode: String(fd.get("mode")),
+        }),
+      });
+      document.getElementById("switch-dialog").close();
       showToast(
-        t("toast.updateAvailable", {
-          version: res.latestVersion,
-          cmd: res.upgradeCommand,
-        })
+        res.warning
+          ? t("toast.profileAppliedWarning", { tool: toolId, warning: res.warning })
+          : t("toast.profileApplied", { tool: toolId })
       );
-    } else if (res.error) {
-      showToast(t("toast.updateNote", { error: res.error }), "err");
-    } else {
-      showToast(t("toast.upToDate", { version: res.currentVersion }));
+      await loadCliTools();
+    } catch (err) {
+      setDialogError("switch-dialog", err.message);
     }
-  } catch (err) {
-    showToast(err.message, "err");
-  }
+  });
 });
 
-installDialogLightDismissFallback();
+// Activity tabs
+document.getElementById("activity-tabs").addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-activity-tab]")?.getAttribute("data-activity-tab");
+  if (tab) switchActivityTab(tab);
+});
 
+// Routing simulator
+document.getElementById("routing-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const submitBtn = e.target.querySelector('button[type="submit"]');
+  void withBusyButton(submitBtn, () => evaluateRouting());
+});
+
+// Settings: Check Update
+document.getElementById("btn-check-update").addEventListener("click", async (e) => {
+  const box = document.getElementById("update-check-box");
+  await withBusyButton(e.currentTarget, async () => {
+    try {
+      const res = await api("/api/update-check");
+      box.textContent = JSON.stringify(res, null, 2);
+      box.hidden = false;
+      if (res.updateAvailable) {
+        showToast(
+          t("toast.updateAvailable", {
+            version: res.latestVersion,
+            cmd: res.upgradeCommand,
+          })
+        );
+      } else if (res.error) {
+        showToast(t("toast.updateNote", { error: res.error }), "err");
+      } else {
+        showToast(t("toast.upToDate", { version: res.currentVersion }));
+      }
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  });
+});
+
+// Desktop Tauri controls
 async function initDesktopPanel() {
   if (!IS_TAURI) return;
   const panel = document.getElementById("desktop-controls-panel");
@@ -1022,20 +2046,21 @@ async function initDesktopPanel() {
   });
 }
 
+installDialogLightDismissFallback();
+
 async function bootApp() {
   initI18n();
   updateSectionHeader(activeSection);
   void initDesktopPanel();
-  // When launched inside Tauri, wait briefly if the background Sidecar is still binding port 4318
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {
-      await loadOverview(false);
+      await loadHome(false);
       return;
     } catch {
       if (!IS_TAURI || attempt === 19) {
-        daemonOnline = false;
-        updateDaemonBadge();
-        showToast(t("toast.waitingDaemon"), "err");
+        serviceOnline = false;
+        updateServiceBadge();
+        showToast(t("toast.waitingService"), "err");
         return;
       }
       await new Promise((r) => setTimeout(r, 250));

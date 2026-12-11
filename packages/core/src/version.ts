@@ -1,4 +1,4 @@
-export const LOA_VERSION = "0.2.1";
+export const LOA_VERSION = "0.3.0";
 export const LOA_APP_NAME = "LOA";
 export const LOA_APP_IDENTIFIER = "ai.loa.desktop";
 export const LOA_PACKAGE_NAME = "loa-cli";

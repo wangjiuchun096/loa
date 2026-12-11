@@ -7,6 +7,7 @@ import {
   MESSAGES,
   STORAGE_KEY,
   SUPPORTED_LOCALES,
+  detectBrowserLocale,
   getIntlLocale,
   getLocale,
   initI18n,
@@ -47,10 +48,17 @@ describe("UI i18n system", () => {
     expect(SUPPORTED_LOCALES.map((l) => l.label)).toEqual(["English", "简体中文", "繁體中文"]);
 
     const emptyStorage = createMemoryStorage();
-    expect(loadSavedLocale(emptyStorage)).toBe("en");
-    expect(initI18n(emptyStorage)).toBe("en");
+    expect(loadSavedLocale(emptyStorage, null)).toBe("en");
+    expect(initI18n(emptyStorage, null)).toBe("en");
     expect(getLocale()).toBe("en");
     expect(getIntlLocale()).toBe("en-US");
+
+    // Auto-detects browser/system language when no user preference is saved
+    expect(detectBrowserLocale({ languages: ["zh-CN", "en-US"] })).toBe("zh-CN");
+    expect(detectBrowserLocale({ languages: ["zh-TW"] })).toBe("zh-TW");
+    expect(detectBrowserLocale({ language: "zh-HK" })).toBe("zh-TW");
+    expect(detectBrowserLocale({ language: "fr-FR" })).toBe("en");
+    expect(loadSavedLocale(emptyStorage, { language: "zh-CN" })).toBe("zh-CN");
   });
 
   it("keeps 100% key and placeholder parity across en, zh-CN, and zh-TW", () => {
@@ -105,19 +113,19 @@ describe("UI i18n system", () => {
       expect(getLocale()).toBe("zh-CN");
       expect(getIntlLocale()).toBe("zh-CN");
       expect(storage.getItem(STORAGE_KEY)).toBe("zh-CN");
-      expect(t("nav.overview")).toBe("概览与配额");
-      expect(t("toast.subSaved", { id: "my-plan" })).toBe("已保存订阅“my-plan”。");
+      expect(t("nav.home")).toBe("首页");
+      expect(t("toast.planSaved", { name: "我的套餐" })).toBe("已保存套餐「我的套餐」。");
 
       expect(setLocale("zh-TW", { storage })).toBe("zh-TW");
       expect(getLocale()).toBe("zh-TW");
       expect(getIntlLocale()).toBe("zh-TW");
       expect(storage.getItem(STORAGE_KEY)).toBe("zh-TW");
-      expect(t("nav.overview")).toBe("概覽與配額");
-      expect(t("toast.subSaved", { id: "my-plan" })).toBe("已儲存訂閱「my-plan」。");
+      expect(t("nav.home")).toBe("首頁");
+      expect(t("toast.planSaved", { name: "我的方案" })).toBe("已儲存方案「我的方案」。");
 
       expect(setLocale("invalid-locale", { storage })).toBe("en");
       expect(getLocale()).toBe("en");
-      expect(t("nav.overview")).toBe("Overview & Quotas");
+      expect(t("nav.home")).toBe("Home");
 
       expect(observed).toEqual(["zh-CN", "zh-TW", "en"]);
     } finally {

@@ -14,7 +14,11 @@ import {
   SubscriptionConfigSchema,
   UsageLedger,
   checkForUpdates,
+  configExists,
   detectInstallMethod,
+  expandHome,
+  generateDefaultConfigYaml,
+  getDefaultConfigPath,
   getQuotaSummaries,
   getSelfSpawnSpec,
   loadConfig,
@@ -24,6 +28,7 @@ import {
   selectOptimalRoute,
   setMacKeychainSecret,
   type LoaConfig,
+  type PrimaryToolTarget,
   type SecretResolver,
 } from "@loa-ai/core";
 import { LocalGatewayServer } from "@loa-ai/gateway";
@@ -34,7 +39,11 @@ import {
   restoreStaticProfile,
   syncStaticRoutesIntoRegistry,
 } from "@loa-ai/runner";
-import { createStreamableHttpMcpHandler, syncPrimaryTool } from "@loa-ai/mcp-server";
+import {
+  createStreamableHttpMcpHandler,
+  getDefaultPrimaryMcpConfigPath,
+  syncPrimaryTool,
+} from "@loa-ai/mcp-server";
 import { getLaunchAgentPath } from "./lifecycle.js";
 
 const MIME_TYPES: Record<string, string> = {
@@ -216,6 +225,13 @@ export class LoaDaemonServer {
   }
 
   private async getFreshConfig(): Promise<{ config: LoaConfig; path: string }> {
+    if (!this.options.configPath) {
+      const defaultPath = path.resolve(expandHome(getDefaultConfigPath()));
+      if (!(await configExists(defaultPath))) {
+        await fsp.mkdir(path.dirname(defaultPath), { recursive: true });
+        await fsp.writeFile(defaultPath, generateDefaultConfigYaml(), "utf8");
+      }
+    }
     return loadConfig(this.options.configPath);
   }
 
@@ -380,13 +396,23 @@ export class LoaDaemonServer {
       // GET /api/overview
       if (method === "GET" && pathname === "/api/overview") {
         const { config, path: cfgPath } = await this.getFreshConfig();
-        const [quotas, tools, localUsageMap, recentRuns, staticState] = await Promise.all([
-          getQuotaSummaries(config, this.secretResolver, this.ledger, { refresh: false }),
-          this.toolRegistry.detectAll(config),
-          this.ledger.summarize(),
-          this.ledger.listAgentRuns({ limit: 5 }),
-          loadStaticProfilesState(this.options.staticProfilesStatePath),
-        ]);
+        const [quotas, tools, localUsageMap, recentRuns, staticState, primaryTools, secretChecks] =
+          await Promise.all([
+            getQuotaSummaries(config, this.secretResolver, this.ledger, { refresh: false }),
+            this.toolRegistry.detectAll(config),
+            this.ledger.summarize(),
+            this.ledger.listAgentRuns({ limit: 5 }),
+            loadStaticProfilesState(this.options.staticProfilesStatePath),
+            inspectPrimaryTools(config),
+            Promise.all(
+              Object.entries(config.subscriptions).map(async ([id, sub]) => [
+                id,
+                await this.secretResolver.check(sub.auth.secret_ref),
+              ] as const)
+            ),
+          ]);
+
+        const secretBySub = new Map(secretChecks);
 
         const totals = Object.values(localUsageMap).reduce(
           (acc, u) => ({
@@ -409,10 +435,17 @@ export class LoaDaemonServer {
           }
         );
 
-        const enrichedQuotas = quotas.map((q) => ({
-          ...q,
-          health: normalizeQuotaHealth(q, "coding"),
-        }));
+        const enrichedQuotas = quotas.map((q) => {
+          const sub = config.subscriptions[q.subscriptionId];
+          const secretStatus = secretBySub.get(q.subscriptionId);
+          return {
+            ...q,
+            enabled: sub?.enabled ?? true,
+            secretRef: sub?.auth.secret_ref ?? "",
+            secretStatus: secretStatus ?? { available: false, detail: "unknown" },
+            health: normalizeQuotaHealth(q, "coding"),
+          };
+        });
 
         sendJson(res, 200, {
           version: LOA_VERSION,
@@ -427,12 +460,21 @@ export class LoaDaemonServer {
           ledgerPath: this.ledger.path,
           ledgerBackend: this.ledger.backend,
           primaryTool: config.primary_tool,
+          primaryTools,
           totals,
           quotas: enrichedQuotas,
           tools,
           staticProfiles: maskStaticProfiles(staticState.profiles),
           recentRuns,
         });
+        return;
+      }
+
+      // GET /api/primary-tools
+      if (method === "GET" && pathname === "/api/primary-tools") {
+        const { config } = await this.getFreshConfig();
+        const primaryTools = await inspectPrimaryTools(config);
+        sendJson(res, 200, { primaryTools, configuredPrimary: config.primary_tool });
         return;
       }
 
@@ -552,15 +594,30 @@ export class LoaDaemonServer {
           toolPreferredProtocol = config.tools[toolId]?.preferred_protocol;
         }
 
-        const decision = await selectOptimalRoute(config, this.secretResolver, this.ledger, {
-          capability: capParsed.data,
-          subscription,
-          model,
-          toolSupportedProtocols,
-          toolPreferredProtocol,
-          refreshQuota,
-        });
-        sendJson(res, 200, decision);
+        try {
+          const decision = await selectOptimalRoute(config, this.secretResolver, this.ledger, {
+            capability: capParsed.data,
+            subscription,
+            model,
+            toolSupportedProtocols,
+            toolPreferredProtocol,
+            refreshQuota,
+          });
+          sendJson(res, 200, decision);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (message.startsWith("No eligible route found")) {
+            sendJson(res, 200, {
+              autoSelected: subscription === "auto" || model === "auto",
+              selected: null,
+              fallbacks: [],
+              candidates: [],
+              error: message,
+            });
+          } else {
+            throw err;
+          }
+        }
         return;
       }
 
@@ -628,7 +685,8 @@ export class LoaDaemonServer {
 
       // GET /api/runs
       if (method === "GET" && pathname === "/api/runs") {
-        const limit = Number(reqUrl.searchParams.get("limit") ?? 30);
+        const rawLimit = Number(reqUrl.searchParams.get("limit") ?? 30);
+        const limit = Math.max(1, Math.min(500, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 30));
         const tool = reqUrl.searchParams.get("tool") || undefined;
         const subscription = reqUrl.searchParams.get("subscription") || undefined;
         const runs = await this.ledger.listAgentRuns({ limit, tool, subscription });
@@ -665,7 +723,8 @@ export class LoaDaemonServer {
 
       // GET /api/usage
       if (method === "GET" && pathname === "/api/usage") {
-        const limit = Number(reqUrl.searchParams.get("limit") ?? 50);
+        const rawLimit = Number(reqUrl.searchParams.get("limit") ?? 50);
+        const limit = Math.max(1, Math.min(500, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50));
         const subscriptionId = reqUrl.searchParams.get("subscription") || undefined;
         const records = await this.ledger.listRecentUsage({ limit, subscriptionId });
         const summary = await this.ledger.summarize(subscriptionId);
@@ -739,7 +798,12 @@ export class LoaDaemonServer {
   }
 
   private async serveUiStatic(res: http.ServerResponse, pathname: string): Promise<void> {
-    const cleanRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const cleanRel =
+      pathname === "/"
+        ? "index.html"
+        : pathname === "/favicon.ico"
+          ? "favicon.svg"
+          : pathname.replace(/^\/+/, "");
     const resolved = path.resolve(this.uiDir, cleanRel);
     const rootResolved = path.resolve(this.uiDir);
 
@@ -818,4 +882,82 @@ function maskStaticProfiles<T extends { staticToken?: string }>(
     out[k] = maskSingleStaticProfile(v);
   }
   return out;
+}
+
+const PRIMARY_TOOL_TARGETS: PrimaryToolTarget[] = [
+  "antigravity",
+  "cursor",
+  "claude-code",
+  "claude-desktop",
+];
+
+interface PrimaryToolStatusItem {
+  id: PrimaryToolTarget;
+  mcpConfigPath: string;
+  mcpSynced: boolean;
+  transport: "stdio" | "http" | null;
+  skillPath?: string;
+  skillSynced?: boolean;
+  detected: boolean;
+}
+
+async function inspectPrimaryTools(config: LoaConfig): Promise<PrimaryToolStatusItem[]> {
+  return Promise.all(
+    PRIMARY_TOOL_TARGETS.map(async (target) => {
+      const mcpConfigPath = getDefaultPrimaryMcpConfigPath(target, config);
+      let mcpSynced = false;
+      let transport: "stdio" | "http" | null = null;
+      let detected = false;
+
+      try {
+        await fsp.access(path.dirname(mcpConfigPath));
+        detected = true;
+      } catch {
+        detected = false;
+      }
+
+      try {
+        const raw = await fsp.readFile(mcpConfigPath, "utf8");
+        detected = true;
+        const parsed = JSON.parse(raw) as {
+          mcpServers?: Record<string, { serverUrl?: string; url?: string }>;
+        };
+        const loaEntry = parsed?.mcpServers?.["loa"];
+        if (loaEntry && typeof loaEntry === "object") {
+          mcpSynced = true;
+          transport = loaEntry.serverUrl || loaEntry.url ? "http" : "stdio";
+        }
+      } catch {
+        // Config missing or unreadable
+      }
+
+      if (target === "antigravity") {
+        const skillPath = path.resolve(expandHome(config.primary_tool.skill_path));
+        let skillSynced = false;
+        try {
+          await fsp.access(skillPath);
+          skillSynced = true;
+        } catch {
+          skillSynced = false;
+        }
+        return {
+          id: target,
+          mcpConfigPath,
+          mcpSynced,
+          transport,
+          skillPath,
+          skillSynced,
+          detected,
+        };
+      }
+
+      return {
+        id: target,
+        mcpConfigPath,
+        mcpSynced,
+        transport,
+        detected,
+      };
+    })
+  );
 }

@@ -134,17 +134,44 @@ describe("@loa-ai/daemon", () => {
     const i18nSrc = await i18nRes.text();
     expect(i18nSrc).toContain('DEFAULT_LOCALE = "en"');
 
+    // Favicon returns 200 without 404 console errors
+    const favSvgRes = await fetch(`${bound.baseUrl}/favicon.svg`);
+    expect(favSvgRes.status).toBe(200);
+    expect(favSvgRes.headers.get("content-type")).toContain("image/svg+xml");
+    const favIcoRes = await fetch(`${bound.baseUrl}/favicon.ico`);
+    expect(favIcoRes.status).toBe(200);
+
+    // Every HTML pattern attribute must compile cleanly under Unicode Sets (/v) mode
+    for (const match of uiHtml.matchAll(/pattern="([^"]+)"/g)) {
+      expect(() => new RegExp(match[1]!, "v")).not.toThrow();
+    }
+
     // 2. REST API: overview & route simulation
     const overviewRes = await fetch(`${bound.baseUrl}/api/overview`);
     expect(overviewRes.status).toBe(200);
     const overview = (await overviewRes.json()) as {
       version: string;
       ledgerBackend: string;
-      quotas: Array<{ subscriptionId: string }>;
+      quotas: Array<{ subscriptionId: string; secretStatus?: { available: boolean } }>;
+      primaryTools: Array<{ id: string; mcpSynced: boolean }>;
     };
     expect(overview.version).toBe(LOA_VERSION);
     expect(overview.ledgerBackend).toBe("sqlite");
     expect(overview.quotas[0]?.subscriptionId).toBe("openai-only-sub");
+    expect(overview.quotas[0]?.secretStatus?.available).toBe(true);
+    expect(overview.primaryTools.map((p) => p.id)).toEqual([
+      "antigravity",
+      "cursor",
+      "claude-code",
+      "claude-desktop",
+    ]);
+
+    const primaryRes = await fetch(`${bound.baseUrl}/api/primary-tools`);
+    expect(primaryRes.status).toBe(200);
+    const primaryJson = (await primaryRes.json()) as {
+      primaryTools: Array<{ id: string; mcpConfigPath: string }>;
+    };
+    expect(primaryJson.primaryTools.length).toBe(4);
 
     const routeRes = await fetch(`${bound.baseUrl}/api/route?capability=coding&tool=claude`);
     expect(routeRes.status).toBe(200);
@@ -153,6 +180,24 @@ describe("@loa-ai/daemon", () => {
     };
     expect(routeJson.selected.subscriptionId).toBe("openai-only-sub");
     expect(routeJson.selected.protocolPlan.translated).toBe(true);
+
+    // No eligible route returns 200 simulation payload instead of 500
+    const noRouteRes = await fetch(`${bound.baseUrl}/api/route?capability=video_gen`);
+    expect(noRouteRes.status).toBe(200);
+    const noRouteJson = (await noRouteRes.json()) as {
+      selected: null;
+      candidates: unknown[];
+      error: string;
+    };
+    expect(noRouteJson.selected).toBeNull();
+    expect(noRouteJson.candidates).toEqual([]);
+    expect(noRouteJson.error).toContain("No eligible route found");
+
+    // Invalid limit query parameters are safely clamped
+    const badRunsRes = await fetch(`${bound.baseUrl}/api/runs?limit=NaN`);
+    expect(badRunsRes.status).toBe(200);
+    const badUsageRes = await fetch(`${bound.baseUrl}/api/usage?limit=-10`);
+    expect(badUsageRes.status).toBe(200);
 
     // 3. CSRF guard rejects cross-origin state-changing requests, while allowing native Tauri WebView origin
     const csrfRes = await fetch(`${bound.baseUrl}/api/subscriptions/bad`, {

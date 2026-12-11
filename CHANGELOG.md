@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
+### Added
+- **User-Centric Control Panel Redesign (`v0.3.0`)**:
+  - Reorganized navigation around user workflows into 5 primary views (**Home**, **Plans & Quotas**, **Primary Tools**, **CLI Tools**, **Activity**) plus a secondary **Tools & System** group (**Routing Test**, **Settings**), cleanly separating Primary IDE/App integration from local CLI tools.
+  - Added an adaptive **3-Step Quick Start** onboarding card on Home (key setup, primary tool connection, local CLI verification) that automatically collapses once setup is complete.
+  - Added live primary tool connection detection (`GET /api/primary-tools` and enriched `GET /api/overview`) powering visual 2×2 client cards for Antigravity, Cursor, Claude Code, and Claude Desktop.
+  - Upgraded **Plans & Quotas** into a unified view combining live quota bars, Keychain key management, quick provider templates (MiniMax Token Plan, Volcengine Agent Plan, OpenAI/Anthropic Compatible), embedded API key saving, and a visual model list editor with optional JSON toggle.
+  - Added browser/system language auto-detection (`zh-CN`, `zh-TW`, `en`) on first visit with persistent manual selection, plus plain-language copy and friendly error summaries with collapsible technical details.
+
+### Fixed
+- Eliminated browser console errors: added vector `/favicon.svg` (with `/favicon.ico` fallback), escaped HTML5 `pattern` attributes for Unicode `/v` regex compatibility, and returned `200` simulation results from `GET /api/route` when no eligible route exists.
+- Fixed mobile/narrow viewport horizontal overflow (`<= 820px`), long binary path overflow in tool cards, multi-line badge/button wrapping, modal error visibility inside native `<dialog>` top-layer, accidental plan overwrite/deletion (added confirmation dialog and preserved extra endpoint fields), and static switch modal state handling.
+- Clamped `limit` query parameters safely on `/api/runs` and `/api/usage`.
+
 ## [0.2.1] - 2026-12-11
 
 ### Added
