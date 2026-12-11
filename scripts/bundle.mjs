@@ -114,7 +114,7 @@ if (shouldPack) {
     "utf8"
   );
 
-  const repo = process.env["LOA_GITHUB_REPO"] || "loa-ai/loa";
+  const repo = process.env["LOA_GITHUB_REPO"] || "wangjiuchun096/loa";
   const formula = `class Loa < Formula
   desc "Local AI asset control plane, protocol gateway, and Meta-MCP dispatcher"
   homepage "https://github.com/${repo}"

@@ -68,25 +68,43 @@ npm install -g loa-cli
 
 ## 4. 版本号如何更新（Versioning）
 
-采用 **SemVer 2.0.0**（`MAJOR.MINOR.PATCH[-prerelease]`）+ **自动化多处同步**，杜绝 JS / Rust / Tauri 版本漂移：
+采用 **SemVer 2.0.0**（`MAJOR.MINOR.PATCH[-prerelease]`）+ **自动化多处同步**，杜绝 JS / Rust / Tauri / UI 版本漂移。完整判定规则见根目录 [AGENTS.md](../AGENTS.md)：
 
-一条命令同步全部 4 类版本位置：
+| 级别 | 触发条件（按类型与体量） |
+|---|---|
+| **不升版（仅记 `[Unreleased]`）** | 多轮迭代尚未验收完，或纯文档/测试/注释改动 |
+| **`patch`** (`0.3.0 → 0.3.1`) | Bug 修复、安全加固、小体量 UX/样式微调、构建与发布流程改进 |
+| **`minor`** (`0.3.1 → 0.4.0`) | 新增完整面向用户的功能模块、新视图、新工具适配、较大体量向后兼容重构 |
+| **`major`** (`0.x → 1.0.0`) | 正式大版本里程碑或破坏性不兼容变更（需人工确认） |
+
+一条命令同步全部版本位置（`package.json`、`version.ts`、`ui/index.html`、`tauri.conf.json`、`Cargo.toml`、`Cargo.lock`、`CHANGELOG.md`）：
 ```bash
 # 预览变更
 node scripts/release.mjs bump patch --dry-run
 
-# 正式递增（同时更新 root + packages/* + apps/desktop package.json、version.ts、tauri.conf.json、Cargo.toml、CHANGELOG.md）
-pnpm run version:bump -- patch   # 或 minor / major / 0.2.1
+# 正式递增
+pnpm run version:bump -- patch   # 或 minor / major / 0.3.1
 ```
 
-发版标准动作：
+日常开发验证与本机快速安装：
 ```bash
-pnpm run typecheck
-pnpm run build
-pnpm run test
-pnpm run desktop:build           # 本机构建 LOA.app + .dmg（需安装 Rust 工具链）
-git add -A && git commit -m "chore(release): v0.2.1"
-git tag -a v0.2.1 -m "Release v0.2.1"
+# 1. 日常改 UI / Daemon / API：隔离端口启动本地开发服务（不冲突 4318 生产 App）
+pnpm run dev                     # 打开 http://127.0.0.1:4319
+
+# 2. 改动 Rust 桌面壳（托盘/窗口/插件）：开发态拉起原生窗口
+pnpm run desktop:dev
+
+# 3. 验收完毕，免挂载 .dmg 一键覆盖更新本机 /Applications/LOA.app
+pnpm run desktop:install -- --build
+```
+
+正式发版标准动作：
+```bash
+./node_modules/.bin/tsc -b --noEmit
+./node_modules/.bin/tsc -b
+./node_modules/.bin/vitest run
+git add -A && git commit -m "chore(release): v0.3.1"
+git tag -a v0.3.1 -m "Release v0.3.1"
 git push origin main --follow-tags   # 触发 .github/workflows/release.yml 自动打包发布
 ```
 

@@ -3,11 +3,11 @@ set -eu
 
 # LOA (Leader of AI) Installer & Upgrader
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/loa-ai/loa/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/wangjiuchun096/loa/main/scripts/install.sh | sh
 #   LOA_VERSION=0.2.0 sh scripts/install.sh
 #   LOA_TARBALL=./release/loa-v0.2.0-node.tar.gz sh scripts/install.sh
 
-REPO="${LOA_GITHUB_REPO:-loa-ai/loa}"
+REPO="${LOA_GITHUB_REPO:-wangjiuchun096/loa}"
 LOA_HOME="${LOA_HOME:-$HOME/.loa}"
 APP_ROOT="$LOA_HOME/app"
 RELEASES_DIR="$APP_ROOT/releases"

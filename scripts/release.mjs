@@ -8,8 +8,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const CHANGELOG_PATH = path.join(ROOT, "CHANGELOG.md");
 const VERSION_TS_PATH = path.join(ROOT, "packages", "core", "src", "version.ts");
+const UI_INDEX_PATH = path.join(ROOT, "packages", "daemon", "ui", "index.html");
 const TAURI_CONF_PATH = path.join(ROOT, "apps", "desktop", "src-tauri", "tauri.conf.json");
 const CARGO_TOML_PATH = path.join(ROOT, "apps", "desktop", "src-tauri", "Cargo.toml");
+const CARGO_LOCK_PATH = path.join(ROOT, "apps", "desktop", "src-tauri", "Cargo.lock");
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -145,6 +147,18 @@ if (cmd === "bump") {
   }
   console.log(`  updated ${path.relative(ROOT, VERSION_TS_PATH)}`);
 
+  if (fs.existsSync(UI_INDEX_PATH)) {
+    const indexHtml = fs.readFileSync(UI_INDEX_PATH, "utf8");
+    const nextIndexHtml = indexHtml.replace(
+      /(<span id="sidebar-version">)v[^<]+(<\/span>)/,
+      `$1v${nextVersion}$2`
+    );
+    if (!dryRun && nextIndexHtml !== indexHtml) {
+      fs.writeFileSync(UI_INDEX_PATH, nextIndexHtml, "utf8");
+    }
+    console.log(`  updated ${path.relative(ROOT, UI_INDEX_PATH)}`);
+  }
+
   if (fs.existsSync(TAURI_CONF_PATH)) {
     const tauriConf = readJson(TAURI_CONF_PATH);
     tauriConf.version = nextVersion;
@@ -164,6 +178,18 @@ if (cmd === "bump") {
       fs.writeFileSync(CARGO_TOML_PATH, nextCargo, "utf8");
     }
     console.log(`  updated ${path.relative(ROOT, CARGO_TOML_PATH)}`);
+  }
+
+  if (fs.existsSync(CARGO_LOCK_PATH)) {
+    const cargoLock = fs.readFileSync(CARGO_LOCK_PATH, "utf8");
+    const nextCargoLock = cargoLock.replace(
+      /(\[\[package\]\]\nname = "loa-desktop"\nversion = ")[^"]+(")/,
+      `$1${nextVersion}$2`
+    );
+    if (!dryRun && nextCargoLock !== cargoLock) {
+      fs.writeFileSync(CARGO_LOCK_PATH, nextCargoLock, "utf8");
+    }
+    console.log(`  updated ${path.relative(ROOT, CARGO_LOCK_PATH)}`);
   }
 
   rollChangelog(nextVersion, dryRun);

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-11
+
+### Added
+- **Primary Tool Disconnect & Lifecycle Management**: Added `unsyncPrimaryTool` and `POST /api/primary-tools/unsync` to cleanly detach LOA MCP/skill integrations from primary tools (Antigravity, Cursor, Claude Code, Claude Desktop).
+- **Localized macOS Menu Bar Tray**: Added template tray icon (`tray-icon.png`), left-click window activation, and live tray menu/tooltip localization synced with UI language (`set_tray_locale`).
+- **Standardized Development, Testing & Release Workflow**:
+  - Added isolated local dev server (`pnpm run dev` on port `4319`, without touching `~/.loa/daemon.pid`) and one-command local macOS app installer (`pnpm run desktop:install`).
+  - Added repository-level development, SemVer versioning, changelog, and release guidelines in `AGENTS.md`.
+
+### Changed
+- **Refined Control Panel UX & Custom Selects**: Upgraded UI controls with custom styled select dropdowns, improved form ergonomics, and cleaner default initialization (empty default subscription plans instead of pre-populated placeholders).
+- **GitHub Repository & CI Pipeline**: Pointed updater endpoints, installer scripts, and Homebrew formula generator to `wangjiuchun096/loa`; updated GitHub Actions Intel macOS runner from retired `macos-13` to `macos-15-intel`; expanded `scripts/release.mjs` to sync `packages/daemon/ui/index.html` and `Cargo.lock`.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
