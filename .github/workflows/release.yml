@@ -56,41 +56,74 @@ jobs:
         run: node scripts/build-sidecar.mjs
 
       - name: Extract Changelog Release Notes
+        id: release-notes
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          node scripts/release.mjs notes "$VERSION" > RELEASE_NOTES.md
+          {
+            echo "body<<EOF_LOA_RELEASE_NOTES"
+            node scripts/release.mjs notes "$VERSION"
+            echo "EOF_LOA_RELEASE_NOTES"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Determine Tauri updater signing args
-        id: updater-args
+      - name: Configure optional signing & updater environment
+        id: signing-env
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          _TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          _TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          _APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          _APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          _APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          _APPLE_ID: ${{ secrets.APPLE_ID }}
+          _APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          _APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+          if [ -n "${_TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            {
+              echo "TAURI_SIGNING_PRIVATE_KEY<<EOF_TAURI_KEY"
+              printf '%s\n' "$_TAURI_SIGNING_PRIVATE_KEY"
+              echo "EOF_TAURI_KEY"
+            } >> "$GITHUB_ENV"
             echo "extra=--config src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
+            echo "has_updater=true" >> "$GITHUB_OUTPUT"
           else
             echo "extra=" >> "$GITHUB_OUTPUT"
+            echo "has_updater=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${_TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$_TAURI_SIGNING_PRIVATE_KEY_PASSWORD" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${_APPLE_CERTIFICATE:-}" ]; then
+            echo "APPLE_CERTIFICATE=$_APPLE_CERTIFICATE" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${_APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+            echo "APPLE_CERTIFICATE_PASSWORD=$_APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${_APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "APPLE_SIGNING_IDENTITY=$_APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${_APPLE_ID:-}" ]; then
+            echo "APPLE_ID=$_APPLE_ID" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${_APPLE_PASSWORD:-}" ]; then
+            echo "APPLE_PASSWORD=$_APPLE_PASSWORD" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${_APPLE_TEAM_ID:-}" ]; then
+            echo "APPLE_TEAM_ID=$_APPLE_TEAM_ID" >> "$GITHUB_ENV"
           fi
 
-      - name: Build & Publish Tauri macOS Desktop (.dmg + Updater latest.json)
+      - name: Build & Publish Tauri macOS Desktop (.dmg + optional Updater)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: apps/desktop
           tagName: v__VERSION__
           releaseName: "LOA v__VERSION__"
-          releaseBodyPath: RELEASE_NOTES.md
+          releaseBody: ${{ steps.release-notes.outputs.body }}
           releaseDraft: false
           prerelease: false
-          args: --target ${{ matrix.target }} ${{ steps.updater-args.outputs.extra }}
+          includeUpdaterJson: ${{ steps.signing-env.outputs.has_updater == 'true' }}
+          args: --target ${{ matrix.target }} ${{ steps.signing-env.outputs.extra }}
 
   release-cli-optional:
     needs: release-macos
