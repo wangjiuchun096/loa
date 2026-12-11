@@ -100,7 +100,22 @@ daemon:
 subscriptions: {}
 
 tools:
+  claude:
+    enabled: true
+    binary: "auto"
+    preferred_protocol: "anthropic"
+    default_permission: "workspace_write"
+  codex:
+    enabled: true
+    binary: "auto"
+    preferred_protocol: "openai"
+    default_permission: "workspace_write"
   opencode:
+    enabled: true
+    binary: "auto"
+    preferred_protocol: "openai"
+    default_permission: "workspace_write"
+  gemini:
     enabled: true
     binary: "auto"
     preferred_protocol: "openai"
@@ -109,11 +124,6 @@ tools:
     enabled: true
     binary: "auto"
     preferred_protocol: "openai"
-    default_permission: "workspace_write"
-  claude:
-    enabled: true
-    binary: "auto"
-    preferred_protocol: "anthropic"
     default_permission: "workspace_write"
 
 primary_tool:

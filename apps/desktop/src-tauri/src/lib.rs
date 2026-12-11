@@ -240,6 +240,17 @@ fn open_loa_home(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("Only http:// and https:// URLs are allowed.".to_string());
+    }
+    app.opener()
+        .open_url(trimmed, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn set_tray_locale(app: AppHandle, locale: String) -> Result<(), String> {
     let (open_text, quit_text, tooltip) = tray_labels_for_locale(&locale);
     if let Some(menu_state) = app.try_state::<TrayMenuState>() {
@@ -260,6 +271,19 @@ fn set_tray_locale(app: AppHandle, locale: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn check_desktop_update(app: AppHandle) -> Result<DesktopUpdateInfo, String> {
+    let pubkey = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if pubkey.is_empty() {
+        return Err("UPDATER_UNSIGNED: Native signed updater pubkey is not configured.".to_string());
+    }
+
     let updater = app.updater().map_err(|e| {
         format!("Updater is not configured (set signing pubkey in tauri.conf.json for signed releases): {e}")
     })?;
@@ -307,6 +331,7 @@ pub fn run() {
             install_cli_symlink,
             set_autostart_enabled,
             open_loa_home,
+            open_external_url,
             check_desktop_update,
             set_tray_locale,
         ])

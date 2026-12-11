@@ -1,4 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#2563eb"/>
-  <path d="M22 17h9v22h14v8H22V17z" fill="#ffffff"/>
+  <defs>
+    <linearGradient id="loa-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1852dc"/>
+      <stop offset="100%" stop-color="#307efa"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#loa-bg)"/>
+  <path d="M19.8 15.4h8.3v24.9h16.7V48H19.8V15.4z" fill="#ffffff"/>
+  <circle cx="41.6" cy="21.1" r="4.8" fill="#7de4ff"/>
 </svg>

@@ -217,7 +217,7 @@ describe("@loa-ai/runner", () => {
         prompt: "do something",
         cwd: tmpRoot,
       },
-      { config, secretResolver, gateway, toolRegistry }
+      { config, secretResolver, gateway, toolRegistry, ledger }
     );
 
     expect(result.status).toBe("succeeded");
@@ -239,7 +239,7 @@ describe("@loa-ai/runner", () => {
           prompt: "escape",
           cwd: "/",
         },
-        { config, secretResolver, gateway, toolRegistry }
+        { config, secretResolver, gateway, toolRegistry, ledger }
       )
     ).rejects.toThrow(/outside configured defaults\.allowed_cwd_roots/);
   });

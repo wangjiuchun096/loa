@@ -7,6 +7,7 @@ import { StaticRouteRegistry } from "@loa-ai/gateway";
 import {
   ToolRegistry,
   applyStaticProfile,
+  inspectToolConfigPreview,
   restoreStaticProfile,
 } from "../src/index.js";
 
@@ -131,6 +132,65 @@ describe("@loa-ai/runner static profile switching (cc-switch)", () => {
       });
       expect(restoredOc.removedCreatedFile).toBe(true);
       await expect(fs.access(opencodePath)).rejects.toThrow();
+
+      // 6. Apply & restore Codex CLI (config.toml + companion auth.json) & Gemini CLI (.env + settings.json)
+      const codexDir = path.join(tmpDir, "codex-home");
+      const codexConfigPath = path.join(codexDir, "config.toml");
+      const codexAuthPath = path.join(codexDir, "auth.json");
+      await fs.mkdir(codexDir, { recursive: true });
+      await fs.writeFile(codexAuthPath, JSON.stringify({ EXISTING_TOKEN: "keep" }, null, 2), "utf8");
+
+      const codexRes = await applyStaticProfile(
+        {
+          toolId: "codex",
+          subscriptionId: "minimax-token-plan",
+          modelId: "MiniMax-M3",
+          mode: "gateway",
+          configTargetOverrides: { codex: codexConfigPath },
+          stateFilePath: statePath,
+          backupsDir,
+        },
+        { config, secretResolver, toolRegistry, staticRoutes }
+      );
+      expect(codexRes.entry.extraFiles?.length).toBe(1);
+      const writtenCodexToml = await fs.readFile(codexConfigPath, "utf8");
+      expect(writtenCodexToml).toContain('model_provider = "loa"');
+      expect(writtenCodexToml).toContain("http://127.0.0.1:4318/s/codex/openai");
+      const writtenCodexAuth = JSON.parse(await fs.readFile(codexAuthPath, "utf8")) as Record<string, string>;
+      expect(writtenCodexAuth["EXISTING_TOKEN"]).toBe("keep");
+      expect(writtenCodexAuth["OPENAI_API_KEY"]).toBe(codexRes.entry.staticToken);
+
+      // Preview masks sensitive keys
+      const codexPreview = await inspectToolConfigPreview("codex", codexConfigPath);
+      expect(codexPreview.files.length).toBe(2);
+      expect(codexPreview.files[1]?.content).not.toContain(codexRes.entry.staticToken!);
+      expect(codexPreview.files[1]?.content).toContain("••••");
+
+      await restoreStaticProfile("codex", { stateFilePath: statePath, config, staticRoutes });
+      await expect(fs.access(codexConfigPath)).rejects.toThrow();
+      const restoredCodexAuth = JSON.parse(await fs.readFile(codexAuthPath, "utf8")) as Record<string, string>;
+      expect(restoredCodexAuth["OPENAI_API_KEY"]).toBeUndefined();
+      expect(restoredCodexAuth["EXISTING_TOKEN"]).toBe("keep");
+
+      const geminiDir = path.join(tmpDir, "gemini-home");
+      const geminiEnvPath = path.join(geminiDir, ".env");
+      await applyStaticProfile(
+        {
+          toolId: "gemini",
+          subscriptionId: "minimax-token-plan",
+          modelId: "MiniMax-M3",
+          mode: "gateway",
+          configTargetOverrides: { gemini: geminiEnvPath },
+          stateFilePath: statePath,
+          backupsDir,
+        },
+        { config, secretResolver, toolRegistry, staticRoutes }
+      );
+      const writtenGeminiEnv = await fs.readFile(geminiEnvPath, "utf8");
+      expect(writtenGeminiEnv).toContain("GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:4318/s/gemini/openai");
+      expect(writtenGeminiEnv).toContain("GEMINI_MODEL=MiniMax-M3");
+      await restoreStaticProfile("gemini", { stateFilePath: statePath, config, staticRoutes });
+      await expect(fs.access(geminiEnvPath)).rejects.toThrow();
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

@@ -22,6 +22,16 @@ async function startMockOpenAiUpstream(): Promise<{
   const receivedAuth: string[] = [];
   const server = http.createServer(async (req, res) => {
     receivedAuth.push(String(req.headers.authorization ?? ""));
+    if (req.method === "GET" && (req.url === "/v1/models" || req.url === "/models")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          object: "list",
+          data: [{ id: "gpt-coder" }, { id: "gpt-4.1" }],
+        })
+      );
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { model?: string };
@@ -267,7 +277,69 @@ describe("@loa-ai/daemon", () => {
       true
     );
 
-    // 5. Streamable HTTP MCP endpoint responds to JSON-RPC initialize
+    // 5. Provider connectivity test, remote model fetch, config preview & missing run log fallback
+    const testRes = await fetch(`${bound.baseUrl}/api/subscriptions/openai-only-sub/test`, {
+      method: "POST",
+    });
+    expect(testRes.status).toBe(200);
+    const testJson = (await testRes.json()) as { ok: boolean; modelCount?: number; latencyMs: number };
+    expect(testJson.ok).toBe(true);
+    expect(testJson.modelCount).toBe(2);
+
+    const fetchModelsRes = await fetch(`${bound.baseUrl}/api/providers/fetch-models`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ subscriptionId: "openai-only-sub" }),
+    });
+    expect(fetchModelsRes.status).toBe(200);
+    const fetchModelsJson = (await fetchModelsRes.json()) as { ok: boolean; models: string[] };
+    expect(fetchModelsJson.ok).toBe(true);
+    expect(fetchModelsJson.models).toEqual(["gpt-4.1", "gpt-coder"]);
+
+    const previewRes = await fetch(`${bound.baseUrl}/api/tools/codex/config-preview`);
+    expect(previewRes.status).toBe(200);
+    const previewJson = (await previewRes.json()) as { toolId: string; files: unknown[] };
+    expect(previewJson.toolId).toBe("codex");
+    expect(previewJson.files.length).toBe(2);
+
+    await ledger.recordAgentRun({
+      runId: "agt_missing_log_test",
+      timestamp: new Date().toISOString(),
+      tool: "claude",
+      subscription: "openai-only-sub",
+      model: "gpt-coder",
+      protocol: "anthropic",
+      upstreamProtocol: "openai",
+      protocolTranslated: true,
+      status: "succeeded",
+      exitCode: 0,
+      durationMs: 1200,
+      cwd: tmpDir,
+      promptPreview: "hello prompt",
+      summary: "Stored SQLite summary fallback",
+      changedFiles: ["a.ts"],
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+      failovers: 0,
+      autoSelected: false,
+      logPath: path.join(tmpDir, "non-existent", "output.log"),
+    });
+    const missingLogRes = await fetch(`${bound.baseUrl}/api/runs/agt_missing_log_test/log`);
+    expect(missingLogRes.status).toBe(200);
+    const missingLogJson = (await missingLogRes.json()) as {
+      logAvailable: boolean;
+      logError: string;
+      content: string;
+      run: { summary: string; promptPreview: string };
+    };
+    expect(missingLogJson.logAvailable).toBe(false);
+    expect(missingLogJson.logError).toBe("ENOENT");
+    expect(missingLogJson.content).toBe("Stored SQLite summary fallback");
+    expect(missingLogJson.run.promptPreview).toBe("hello prompt");
+
+    // 6. Streamable HTTP MCP endpoint responds to JSON-RPC initialize
     const mcpRes = await fetch(`${bound.baseUrl}/mcp`, {
       method: "POST",
       headers: {

@@ -25,6 +25,7 @@ export interface UpdateCheckResult {
   installMethod: InstallMethod;
   upgradeCommand: string;
   releaseUrl?: string;
+  releaseNotes?: string;
   checkedSource?: string;
   error?: string;
 }
@@ -115,7 +116,7 @@ export async function checkForUpdates(options: {
 }): Promise<UpdateCheckResult> {
   const currentVersion = options.currentVersion ?? LOA_VERSION;
   const envInfo = detectInstallMethod(options.entryFilePath);
-  const timeoutMs = options.timeoutMs ?? 5000;
+  const timeoutMs = options.timeoutMs ?? 8000;
 
   const customUrl = process.env["LOA_UPDATE_CHECK_URL"];
   const repo = process.env["LOA_GITHUB_REPO"] || LOA_GITHUB_REPO;
@@ -126,17 +127,15 @@ export async function checkForUpdates(options: {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    // Prefer npm registry for npm/pnpm installs, GitHub Releases otherwise
+    // Only query npm when explicitly installed via npm/pnpm; desktop/source/homebrew installs
+    // strictly check GitHub Releases so an unrelated npm package name can never mask newer releases.
     const urls =
       envInfo.installMethod === "npm_global" || envInfo.installMethod === "pnpm_global"
         ? [
             { source: "npm", url: npmUrl },
             { source: "github", url: githubUrl },
           ]
-        : [
-            { source: "github", url: githubUrl },
-            { source: "npm", url: npmUrl },
-          ];
+        : [{ source: "github", url: githubUrl }];
 
     let lastErr: string | undefined;
     for (const target of urls) {
@@ -169,6 +168,10 @@ export async function checkForUpdates(options: {
           typeof json["html_url"] === "string"
             ? json["html_url"]
             : `https://github.com/${repo}/releases/tag/v${normalizedLatest}`;
+        const releaseNotes =
+          typeof json["body"] === "string" && json["body"].trim().length > 0
+            ? json["body"].trim()
+            : undefined;
 
         return {
           currentVersion,
@@ -177,6 +180,7 @@ export async function checkForUpdates(options: {
           installMethod: envInfo.installMethod,
           upgradeCommand: envInfo.upgradeCommand,
           releaseUrl,
+          releaseNotes,
           checkedSource: target.source,
         };
       } catch (err) {

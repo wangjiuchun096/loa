@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+### Added
+- **cc-switch Style Local Tools Hub & Expanded CLI Support**:
+  - Added full detection, isolated invocation, safe multi-file backup/restore, and one-click provider switching for **Codex CLI** (`~/.codex/config.toml` + `auth.json`) and **Gemini CLI** (`~/.gemini/.env` + `settings.json`), alongside Claude Code, OpenCode, and Kimi Code.
+  - Redesigned the **Local Tools** view with top tool tabs, global `Secure Local Proxy` / `Direct Upstream` mode toggle, masked **Active Config Preview** dialog (`GET /api/tools/:id/config-preview`), and zero-modal one-click provider cards with inline model selection.
+- **Expanded Model Provider Templates, Connectivity Testing & Model Discovery**:
+  - Added quick templates for DeepSeek, 智谱 GLM, 阿里百炼 (Qwen), Kimi (Moonshot), OpenRouter, and 硅基流动 (SiliconFlow).
+  - Added one-click endpoint connectivity/latency probing (`POST /api/subscriptions/:id/test`) and remote `/v1/models` fetching (`POST /api/providers/fetch-models`) with searchable model chips inside the provider dialog.
+- **Desktop Sidebar "Open in Browser" & Settings Onboarding Switch**:
+  - Added a Tauri `open_external_url` command and a desktop-only **Open in Browser** button at the bottom of the sidebar, moving background service status cleanly into **Settings → Service & Updates**.
+  - Added persistent Quick Start Guide visibility control in **Settings → General** (with floating toast guidance when dismissed).
+
+### Changed
+- **Unified Naming & Brand Icon**: Renamed "AI Plans / Plans & Quotas" to **Model Providers** (`模型供应商`) across `en`, `zh-CN`, and `zh-TW` (preserving full `config.yaml` backward compatibility); aligned the sidebar brand mark and `/favicon.svg` with the macOS app icon.
+- **Full-Width Fluid Web Layout & Floating Toast Notifications**: Removed the `1240px` main-content cap so wide browser viewports fill cleanly without right-side whitespace; replaced the inline `#toast-banner` with a fixed top-right floating toast stack for zero layout shift.
+- **Reordered Navigation & Quick Start Guide**: Aligned both sidebar order and 3-step Quick Start Guide to `1. Model Providers → 2. Local Tools → 3. Primary Tools`.
+
+### Fixed
+- **Software Update Check Accuracy & Unsigned Fallback**: Removed the misleading npm `loa-cli` fallback for desktop/source installs in `checkForUpdates()` so GitHub Releases (`wangjiuchun096/loa`) is checked accurately; added graceful fallback from unsigned Tauri updater (`pubkey: ""` / missing `latest.json`) to GitHub Releases with an interactive Update Available dialog and browser download link.
+- **Run Log Viewer & Test Ledger Isolation**: Upgraded `GET /api/runs/:runId/log` and the Task Output Log modal to display structured run metadata, one-click copy, and SQLite summary fallback whenever disk log files are absent; fixed `runner.test.ts` to always pass an isolated temporary ledger so unit tests no longer pollute `~/.loa/loa.db`.
+
 ## [0.3.1] - 2026-12-11
 
 ### Added

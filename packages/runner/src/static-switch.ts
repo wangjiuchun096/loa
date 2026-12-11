@@ -16,6 +16,12 @@ import type { ToolRegistry } from "./registry.js";
 
 export type StaticSwitchMode = "gateway" | "direct";
 
+export interface StaticProfileCompanionFile {
+  targetPath: string;
+  backupPath?: string;
+  existedBeforeSwitch: boolean;
+}
+
 export interface StaticProfileEntry {
   toolId: string;
   subscriptionId: string;
@@ -27,7 +33,19 @@ export interface StaticProfileEntry {
   targetConfigPath: string;
   backupPath?: string;
   existedBeforeSwitch: boolean;
+  extraFiles?: StaticProfileCompanionFile[];
   appliedAt: string;
+}
+
+export interface ToolConfigPreviewFile {
+  path: string;
+  exists: boolean;
+  content: string;
+}
+
+export interface ToolConfigPreview {
+  toolId: string;
+  files: ToolConfigPreviewFile[];
 }
 
 export interface StaticProfilesState {
@@ -63,8 +81,16 @@ export function getDefaultToolGlobalConfigPath(toolId: string): string {
   switch (toolId) {
     case "claude":
       return path.resolve(expandHome("~/.claude/settings.json"));
+    case "codex": {
+      const codexHome = process.env["CODEX_HOME"]
+        ? expandHome(process.env["CODEX_HOME"])
+        : expandHome("~/.codex");
+      return path.resolve(codexHome, "config.toml");
+    }
     case "opencode":
       return path.resolve(expandHome("~/.config/opencode/opencode.json"));
+    case "gemini":
+      return path.resolve(expandHome("~/.gemini/.env"));
     case "kimi": {
       const kimiHome = process.env["KIMI_CODE_HOME"]
         ? expandHome(process.env["KIMI_CODE_HOME"])
@@ -73,9 +99,67 @@ export function getDefaultToolGlobalConfigPath(toolId: string): string {
     }
     default:
       throw new Error(
-        `Static profile switching is not supported for tool "${toolId}". Supported: claude, opencode, kimi.`
+        `Static profile switching is not supported for tool "${toolId}". Supported: claude, codex, opencode, gemini, kimi.`
       );
   }
+}
+
+export function getCompanionToolConfigPaths(toolId: string, primaryPath: string): string[] {
+  if (toolId === "codex") {
+    return [path.join(path.dirname(primaryPath), "auth.json")];
+  }
+  if (toolId === "gemini") {
+    return [path.join(path.dirname(primaryPath), "settings.json")];
+  }
+  return [];
+}
+
+function maskSensitiveConfigText(raw: string): string {
+  return raw
+    .replace(
+      /(["']?(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY|api_key|apiKey)["']?\s*[:=]\s*["']?)([^"'\r\n]+)(["']?)/gi,
+      (_match, prefix: string, secret: string, suffix: string) => {
+        const trimmed = secret.trim();
+        if (trimmed.length <= 8) return `${prefix}••••••••${suffix}`;
+        return `${prefix}${trimmed.slice(0, 6)}••••${trimmed.slice(-4)}${suffix}`;
+      }
+    );
+}
+
+export async function inspectToolConfigPreview(
+  toolId: string,
+  primaryPathOverride?: string
+): Promise<ToolConfigPreview> {
+  const primaryPath = primaryPathOverride ?? getDefaultToolGlobalConfigPath(toolId);
+  const allPaths = [primaryPath, ...getCompanionToolConfigPaths(toolId, primaryPath)];
+  const files: ToolConfigPreviewFile[] = [];
+
+  for (const filePath of allPaths) {
+    try {
+      const raw = await fs.readFile(filePath, "utf8");
+      files.push({
+        path: filePath,
+        exists: true,
+        content: maskSensitiveConfigText(raw),
+      });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        files.push({
+          path: filePath,
+          exists: false,
+          content: "",
+        });
+      } else {
+        files.push({
+          path: filePath,
+          exists: false,
+          content: `(${err instanceof Error ? err.message : String(err)})`,
+        });
+      }
+    }
+  }
+
+  return { toolId, files };
 }
 
 export async function loadStaticProfilesState(
@@ -272,12 +356,26 @@ export async function applyStaticProfile(
   let backupPath = existingEntry?.backupPath;
   let existedBeforeSwitch = existingEntry?.existedBeforeSwitch ?? false;
   let existingContent: string | undefined;
+  let extraFiles: StaticProfileCompanionFile[] | undefined = existingEntry?.extraFiles;
 
   if (!existingEntry) {
     const snap = await backupExistingFile(targetConfigPath, input.toolId, input.backupsDir);
     existedBeforeSwitch = snap.existed;
     backupPath = snap.backupPath;
     existingContent = snap.existingContent;
+
+    const companionPaths = getCompanionToolConfigPaths(input.toolId, targetConfigPath);
+    if (companionPaths.length > 0) {
+      extraFiles = [];
+      for (const compPath of companionPaths) {
+        const compSnap = await backupExistingFile(compPath, input.toolId, input.backupsDir);
+        extraFiles.push({
+          targetPath: compPath,
+          backupPath: compSnap.backupPath,
+          existedBeforeSwitch: compSnap.existed,
+        });
+      }
+    }
   } else {
     existingContent = await fs.readFile(targetConfigPath, "utf8").catch(() => undefined);
   }
@@ -370,6 +468,95 @@ export async function applyStaticProfile(
       encoding: "utf8",
       mode: 0o600,
     });
+  } else if (input.toolId === "codex") {
+    const toml = [
+      `# Managed by LOA static switch (${new Date().toISOString()})`,
+      `# Restore original via: loa switch restore codex`,
+      'model_provider = "loa"',
+      `model = ${tomlStr(model.id)}`,
+      "",
+      "[model_providers.loa]",
+      `name = ${tomlStr(`LOA (${sub.display_name})`)}`,
+      `base_url = ${tomlStr(effectiveBaseUrl)}`,
+      'wire_api = "chat"',
+      "requires_openai_auth = true",
+      "",
+    ].join("\n");
+    await fs.writeFile(targetConfigPath, toml, { encoding: "utf8", mode: 0o600 });
+
+    const authPath = path.join(path.dirname(targetConfigPath), "auth.json");
+    let authObj: Record<string, unknown> = {};
+    const existingAuthRaw = await fs.readFile(authPath, "utf8").catch(() => undefined);
+    if (existingAuthRaw) {
+      try {
+        const parsed = JSON.parse(existingAuthRaw) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          authObj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        authObj = {};
+      }
+    }
+    authObj["OPENAI_API_KEY"] = effectiveApiKey;
+    await fs.writeFile(authPath, `${JSON.stringify(authObj, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  } else if (input.toolId === "gemini") {
+    const managedKeys = new Set(["GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL"]);
+    const preservedLines: string[] = [];
+    if (existingContent) {
+      for (const line of existingContent.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("# Managed by LOA")) continue;
+        const eqIdx = trimmed.indexOf("=");
+        if (eqIdx > 0 && managedKeys.has(trimmed.slice(0, eqIdx).trim())) {
+          continue;
+        }
+        preservedLines.push(line);
+      }
+    }
+    const envLines = [
+      `# Managed by LOA static switch (${new Date().toISOString()})`,
+      ...preservedLines,
+      `GOOGLE_GEMINI_BASE_URL=${effectiveBaseUrl}`,
+      `GEMINI_API_KEY=${effectiveApiKey}`,
+      `GEMINI_MODEL=${model.id}`,
+      "",
+    ];
+    await fs.writeFile(targetConfigPath, envLines.join("\n"), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+
+    const settingsPath = path.join(path.dirname(targetConfigPath), "settings.json");
+    let settingsObj: Record<string, unknown> = {};
+    const existingSettingsRaw = await fs.readFile(settingsPath, "utf8").catch(() => undefined);
+    if (existingSettingsRaw) {
+      try {
+        const parsed = JSON.parse(existingSettingsRaw) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          settingsObj = parsed as Record<string, unknown>;
+        }
+      } catch {
+        settingsObj = {};
+      }
+    }
+    const security =
+      settingsObj["security"] && typeof settingsObj["security"] === "object" && !Array.isArray(settingsObj["security"])
+        ? { ...(settingsObj["security"] as Record<string, unknown>) }
+        : {};
+    const auth =
+      security["auth"] && typeof security["auth"] === "object" && !Array.isArray(security["auth"])
+        ? { ...(security["auth"] as Record<string, unknown>) }
+        : {};
+    auth["selectedType"] = "gemini-api-key";
+    security["auth"] = auth;
+    settingsObj["security"] = security;
+    await fs.writeFile(settingsPath, `${JSON.stringify(settingsObj, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
   } else if (input.toolId === "kimi") {
     const providerType = plan.clientProtocol === "anthropic" ? "anthropic" : "openai_legacy";
     const maxCtx = model.context_window ?? 200000;
@@ -405,6 +592,7 @@ export async function applyStaticProfile(
     targetConfigPath,
     backupPath,
     existedBeforeSwitch,
+    extraFiles,
     appliedAt: new Date().toISOString(),
   };
 
@@ -443,6 +631,18 @@ export async function restoreStaticProfile(
   } else if (!entry.existedBeforeSwitch) {
     await fs.rm(entry.targetConfigPath, { force: true });
     removedCreatedFile = true;
+  }
+
+  if (Array.isArray(entry.extraFiles)) {
+    for (const comp of entry.extraFiles) {
+      if (comp.existedBeforeSwitch && comp.backupPath) {
+        const backupContent = await fs.readFile(comp.backupPath, "utf8");
+        await fs.mkdir(path.dirname(comp.targetPath), { recursive: true });
+        await fs.writeFile(comp.targetPath, backupContent, "utf8");
+      } else if (!comp.existedBeforeSwitch) {
+        await fs.rm(comp.targetPath, { force: true });
+      }
+    }
   }
 
   delete state.profiles[toolId];

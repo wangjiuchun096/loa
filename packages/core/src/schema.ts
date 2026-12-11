@@ -121,7 +121,25 @@ export const LoaConfigSchema = z.object({
   daemon: DaemonConfigSchema.default({}),
   subscriptions: z.record(z.string().min(1), SubscriptionConfigSchema).default({}),
   tools: z.record(z.string().min(1), ToolConfigSchema).default({
+    claude: {
+      enabled: true,
+      binary: "auto",
+      preferred_protocol: "anthropic",
+      default_permission: "workspace_write",
+    },
+    codex: {
+      enabled: true,
+      binary: "auto",
+      preferred_protocol: "openai",
+      default_permission: "workspace_write",
+    },
     opencode: {
+      enabled: true,
+      binary: "auto",
+      preferred_protocol: "openai",
+      default_permission: "workspace_write",
+    },
+    gemini: {
       enabled: true,
       binary: "auto",
       preferred_protocol: "openai",
@@ -131,12 +149,6 @@ export const LoaConfigSchema = z.object({
       enabled: true,
       binary: "auto",
       preferred_protocol: "openai",
-      default_permission: "workspace_write",
-    },
-    claude: {
-      enabled: true,
-      binary: "auto",
-      preferred_protocol: "anthropic",
       default_permission: "workspace_write",
     },
   }),

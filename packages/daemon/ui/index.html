@@ -12,14 +12,26 @@
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">L</div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="32" height="32" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="loa-brand-grad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#1852dc"/>
+                <stop offset="100%" stop-color="#307efa"/>
+              </linearGradient>
+            </defs>
+            <rect x="0" y="0" width="64" height="64" rx="16" fill="url(#loa-brand-grad)"/>
+            <path d="M19.8 15.4h8.3v24.9h16.7V48H19.8V15.4z" fill="#ffffff"/>
+            <circle cx="41.6" cy="21.1" r="4.8" fill="#7de4ff"/>
+          </svg>
+        </div>
         <div class="brand-text">
           <strong>LOA</strong>
-          <span id="sidebar-version">v0.3.1</span>
+          <span id="sidebar-version">v0.4.0</span>
         </div>
       </div>
 
-      <nav class="main-nav" aria-label="Primary Navigation" data-i18n-aria-label="nav.ariaLabel">
+      <nav class="main-nav" aria-label="Main Navigation" data-i18n-aria-label="nav.ariaLabel">
         <div class="nav-group">
           <button type="button" class="nav-btn" data-section="home" aria-current="page">
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -33,7 +45,14 @@
               <rect x="2" y="5" width="20" height="14" rx="2"></rect>
               <path d="M2 10h20"></path>
             </svg>
-            <span data-i18n="nav.plans">Plans &amp; Quotas</span>
+            <span data-i18n="nav.plans">Model Providers</span>
+          </button>
+          <button type="button" class="nav-btn" data-section="cli">
+            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <polyline points="4 17 10 11 4 5"></polyline>
+              <line x1="12" y1="19" x2="20" y2="19"></line>
+            </svg>
+            <span data-i18n="nav.cli">Local Tools</span>
           </button>
           <button type="button" class="nav-btn" data-section="primary">
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -41,13 +60,6 @@
               <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
             </svg>
             <span data-i18n="nav.primary">Primary Tools</span>
-          </button>
-          <button type="button" class="nav-btn" data-section="cli">
-            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <polyline points="4 17 10 11 4 5"></polyline>
-              <line x1="12" y1="19" x2="20" y2="19"></line>
-            </svg>
-            <span data-i18n="nav.cli">CLI Tools</span>
           </button>
           <button type="button" class="nav-btn" data-section="activity">
             <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -81,12 +93,22 @@
         </div>
       </nav>
 
-      <div class="sidebar-footer">
-        <div class="service-pill">
-          <span class="status-dot ok" id="service-dot"></span>
-          <span id="service-status-label" data-i18n="service.online">Service Running</span>
-        </div>
-        <div class="sidebar-meta" id="service-meta">127.0.0.1:4318</div>
+      <div class="sidebar-footer" id="sidebar-desktop-footer" hidden>
+        <button type="button" class="sidebar-browser-btn" id="btn-open-in-browser">
+          <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M3.6 9h16.8"></path>
+            <path d="M3.6 15h16.8"></path>
+            <path d="M11.5 3a17 17 0 0 0 0 18"></path>
+            <path d="M12.5 3a17 17 0 0 1 0 18"></path>
+          </svg>
+          <span data-i18n="nav.openInBrowser">Open in Browser</span>
+          <svg class="sidebar-ext-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <line x1="10" y1="14" x2="21" y2="3"></line>
+          </svg>
+        </button>
       </div>
     </aside>
 
@@ -94,15 +116,13 @@
       <header class="topbar">
         <div class="topbar-title-group">
           <h1 id="page-title" data-i18n="section.home.title">Home</h1>
-          <p class="subtitle" id="page-subtitle" data-i18n="section.home.subtitle">Your AI plans, remaining quotas, and recent activity at a glance.</p>
+          <p class="subtitle" id="page-subtitle" data-i18n="section.home.subtitle">Your model providers, remaining quotas, and recent activity at a glance.</p>
         </div>
         <div class="topbar-actions">
           <button type="button" class="btn secondary" id="btn-refresh-all" data-i18n="actions.refresh" hidden>Refresh</button>
           <button type="button" class="btn primary" id="btn-sync-quotas" data-i18n="actions.syncQuotas">Sync Live Quotas</button>
         </div>
       </header>
-
-      <div id="toast-banner" class="toast" role="status" aria-live="polite" hidden></div>
 
       <!-- SECTION: HOME -->
       <section class="view-section" id="view-home">
@@ -112,10 +132,10 @@
 
         <div class="section-header">
           <div>
-            <h2 data-i18n="home.quotasHeading">Plan Quotas &amp; Health</h2>
+            <h2 data-i18n="home.quotasHeading">Provider Quotas &amp; Health</h2>
             <p class="section-desc" data-i18n="home.quotasDesc">Official balance windows when available, with automatic local usage tracking.</p>
           </div>
-          <button type="button" class="btn ghost" data-jump="plans" data-i18n="actions.managePlans">Manage Plans</button>
+          <button type="button" class="btn ghost" data-jump="plans" data-i18n="actions.managePlans">Manage Providers</button>
         </div>
         <div class="card-grid" id="home-quotas"></div>
 
@@ -133,7 +153,7 @@
               <tr>
                 <th data-i18n="table.taskId">Task ID</th>
                 <th data-i18n="table.tool">Tool</th>
-                <th data-i18n="table.planModel">Plan / Model</th>
+                <th data-i18n="table.planModel">Provider / Model</th>
                 <th data-i18n="table.status">Status</th>
                 <th data-i18n="table.tokens">Tokens</th>
                 <th data-i18n="table.duration">Duration</th>
@@ -145,18 +165,25 @@
         </div>
       </section>
 
-      <!-- SECTION: PLANS & QUOTAS -->
+      <!-- SECTION: MODEL PROVIDERS -->
       <section class="view-section" id="view-plans" hidden>
         <div class="section-header compact">
           <div>
-            <h2 data-i18n="plans.heading">Your AI Plans</h2>
-            <p class="section-desc" data-i18n="plans.desc">Manage plans, API keys, models, and live quota usage in one place. Keys are stored safely in macOS Keychain.</p>
+            <h2 data-i18n="plans.heading">Configured Model Providers</h2>
+            <p class="section-desc" data-i18n="plans.desc">Manage providers, API keys, models, connectivity tests, and live quotas in one place. Keys are stored safely in macOS Keychain.</p>
           </div>
           <div class="inline-actions">
-            <button type="button" class="btn primary" id="btn-open-plan-modal" data-i18n="plans.addBtn">+ Add Plan</button>
+            <button type="button" class="btn primary" id="btn-open-plan-modal" data-i18n="plans.addBtn">+ Add Provider</button>
           </div>
         </div>
         <div class="card-grid" id="plans-list"></div>
+      </section>
+
+      <!-- SECTION: LOCAL TOOLS (cc-switch style) -->
+      <section class="view-section" id="view-cli" hidden>
+        <div class="tool-tabs-bar" id="cli-tool-tabs" role="tablist" aria-label="Local AI Tools" data-i18n-aria-label="cli.toolTabsAria"></div>
+        <div id="cli-tool-header" class="tool-active-banner"></div>
+        <div class="card-grid" id="cli-providers-grid"></div>
       </section>
 
       <!-- SECTION: PRIMARY TOOLS -->
@@ -164,7 +191,7 @@
         <div class="info-banner">
           <div>
             <strong data-i18n="primary.bannerTitle">Use LOA directly inside your favorite AI IDE or app</strong>
-            <p class="muted" data-i18n="primary.bannerDesc">Connecting a primary tool lets it automatically discover and call all your configured plans, image/search models, and local CLI tools. Your existing tool settings are backed up automatically.</p>
+            <p class="muted" data-i18n="primary.bannerDesc">Connecting a primary tool lets it automatically discover and call all your configured model providers, image/search models, and local CLI tools. Existing settings are backed up automatically.</p>
           </div>
           <div class="mode-picker" role="group" aria-label="Connection Mode" data-i18n-aria-label="primary.modeLabel">
             <div class="mode-picker-head">
@@ -189,13 +216,13 @@
               <div id="primary-mode-tooltip" class="info-tooltip" popover="hint" role="tooltip">
                 <div class="info-tooltip-item">
                   <strong data-i18n="primary.modeAuto">Auto-Managed (Recommended)</strong>
-                  <p data-i18n="primary.modeAutoHelp">Your primary tool starts and stops a dedicated local LOA process automatically. Works even when LOA is closed and has the broadest client compatibility.</p>
+                  <p data-i18n="primary.modeAutoHelp">Your primary tool starts and stops a dedicated local LOA process automatically. Works even when LOA is closed and offers the best compatibility.</p>
                 </div>
                 <div class="info-tooltip-item">
                   <strong data-i18n="primary.modeShared">Shared Background Service</strong>
-                  <p data-i18n="primary.modeSharedHelp">All primary tools share one running LOA background service (127.0.0.1:4318). Uses fewer processes and applies config changes instantly, but requires LOA to stay running.</p>
+                  <p data-i18n="primary.modeSharedHelp">All primary tools share one running LOA background service (127.0.0.1:4318). Uses fewer processes and picks up config changes instantly, but requires LOA to stay running.</p>
                 </div>
-                <div class="info-tooltip-note" data-i18n="primary.modeChoiceTip">Not sure? Pick Auto-Managed for zero maintenance, or Shared Background Service if you keep LOA open across multiple IDEs.</div>
+                <div class="info-tooltip-note" data-i18n="primary.modeChoiceTip">Recommendation: Choose Auto-Managed for everyday zero-maintenance use; choose Shared Background Service if you keep LOA running across multiple IDEs.</div>
               </div>
             </div>
             <div class="segmented" id="primary-mode-segmented">
@@ -205,18 +232,7 @@
           </div>
         </div>
 
-        <div class="card-grid two-col" id="primary-tools-grid"></div>
-      </section>
-
-      <!-- SECTION: CLI TOOLS -->
-      <section class="view-section" id="view-cli" hidden>
-        <div class="info-banner">
-          <div>
-            <strong data-i18n="cli.bannerTitle">Local command-line AI tools &amp; terminal default plans</strong>
-            <p class="muted" data-i18n="cli.bannerDesc">LOA can invoke these installed CLI tools on demand without altering their config. If you also run them directly in your terminal, you can bind a default plan below and restore the original config anytime.</p>
-          </div>
-        </div>
-        <div class="card-grid" id="cli-tools-list"></div>
+        <div class="card-grid" id="primary-tools-grid"></div>
       </section>
 
       <!-- SECTION: ACTIVITY -->
@@ -243,7 +259,7 @@
                   <th data-i18n="table.taskId">Task ID</th>
                   <th data-i18n="table.time">Time</th>
                   <th data-i18n="table.tool">Tool</th>
-                  <th data-i18n="table.planModel">Plan / Model</th>
+                  <th data-i18n="table.planModel">Provider / Model</th>
                   <th data-i18n="table.status">Status</th>
                   <th data-i18n="table.changedFiles">Changed Files</th>
                   <th data-i18n="table.tokens">Tokens</th>
@@ -263,7 +279,7 @@
                 <tr>
                   <th data-i18n="table.time">Time</th>
                   <th data-i18n="table.source">Source</th>
-                  <th data-i18n="table.plan">Plan</th>
+                  <th data-i18n="table.plan">Provider</th>
                   <th data-i18n="table.model">Model</th>
                   <th data-i18n="table.status">Status</th>
                   <th data-i18n="table.usage">Tokens / Output</th>
@@ -280,7 +296,7 @@
       <section class="view-section" id="view-routing" hidden>
         <div class="panel">
           <h2 data-i18n="routing.heading">Auto-Selection Simulator</h2>
-          <p class="muted" data-i18n="routing.desc">Pick a task type and optional CLI tool to preview which plan and model LOA selects first based on remaining quota and compatibility.</p>
+          <p class="muted" data-i18n="routing.desc">Pick a task type and optional CLI tool to preview which model provider LOA selects first based on remaining quota and compatibility.</p>
           <form id="routing-form" class="form-row">
             <label class="field">
               <span data-i18n="routing.capability">Task Type</span>
@@ -293,11 +309,13 @@
               </select>
             </label>
             <label class="field">
-              <span data-i18n="routing.cliTool">Target CLI Tool</span>
+              <span data-i18n="routing.cliTool">Target Local Tool</span>
               <select name="tool">
                 <option value="" data-i18n="routing.toolAny">Direct Model Call (No CLI)</option>
                 <option value="claude">Claude Code (claude)</option>
+                <option value="codex">Codex CLI (codex)</option>
                 <option value="opencode">OpenCode (opencode)</option>
+                <option value="gemini">Gemini CLI (gemini)</option>
                 <option value="kimi">Kimi Code (kimi)</option>
               </select>
             </label>
@@ -317,7 +335,7 @@
           <div class="section-header compact">
             <div>
               <h2 data-i18n="settings.generalHeading">General</h2>
-              <p class="section-desc" data-i18n="settings.generalDesc">Customize display language, login startup, and local data access.</p>
+              <p class="section-desc" data-i18n="settings.generalDesc">Customize display language, quick start guide, login startup, and local data access.</p>
             </div>
           </div>
 
@@ -333,6 +351,16 @@
                   <option value="zh-CN">简体中文</option>
                   <option value="zh-TW">繁體中文</option>
                 </select>
+              </div>
+            </div>
+
+            <div class="settings-row" id="settings-row-onboarding">
+              <div class="settings-row-info">
+                <div class="settings-row-title" data-i18n="settings.onboardingTitle">Quick Start Guide</div>
+                <p class="settings-row-desc" data-i18n="settings.onboardingDesc">Show the 3-step onboarding checklist at the top of the Home page.</p>
+              </div>
+              <div class="settings-row-control">
+                <button type="button" class="btn secondary" id="btn-toggle-onboarding" data-i18n="settings.onboardingOn">Shown</button>
               </div>
             </div>
 
@@ -362,12 +390,18 @@
           <div class="section-header compact">
             <div>
               <h2 data-i18n="settings.serviceHeading">Service &amp; Updates</h2>
-              <p class="section-desc" data-i18n="settings.serviceDesc">Check local service health, current version, and software updates.</p>
+              <p class="section-desc" data-i18n="settings.serviceDesc">Monitor local background service status, current version, and software updates.</p>
             </div>
-            <button type="button" class="btn secondary" id="btn-check-update" data-i18n="settings.checkUpdateBtn">Check for Updates</button>
+            <div class="inline-actions">
+              <div class="service-status-badge" id="settings-service-pill">
+                <span class="status-dot ok" id="service-dot"></span>
+                <span id="service-status-label" data-i18n="service.online">Service Running</span>
+                <span class="service-status-meta" id="service-meta">127.0.0.1:4318</span>
+              </div>
+              <button type="button" class="btn secondary" id="btn-check-update" data-i18n="settings.checkUpdateBtn">Check for Updates</button>
+            </div>
           </div>
           <div id="settings-summary-grid" class="kv-grid"></div>
-          <div id="update-check-box" class="code-box" hidden></div>
 
           <details class="tech-details" style="margin-top: 16px;">
             <summary data-i18n="settings.techDetailsSummary">Technical Environment &amp; Paths</summary>
@@ -377,6 +411,9 @@
       </section>
     </main>
   </div>
+
+  <!-- FLOATING TOAST STACK (zero layout shift) -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
   <!-- MODAL: Quick Set / Update API Key -->
   <dialog id="secret-dialog" closedby="any" aria-labelledby="secret-dialog-title">
@@ -396,7 +433,7 @@
         <div class="form-grid" style="margin-top: 10px;">
           <label class="field">
             <span data-i18n="dialog.secret.account">Account Name</span>
-            <input type="text" name="account" required pattern="[a-zA-Z0-9._\-]+" placeholder="minimax-token-plan">
+            <input type="text" name="account" required pattern="[a-zA-Z0-9._\-]+" placeholder="deepseek">
           </label>
           <label class="field">
             <span data-i18n="dialog.secret.service">Service Name</span>
@@ -411,10 +448,10 @@
     </form>
   </dialog>
 
-  <!-- MODAL: Unified Add / Edit Plan -->
+  <!-- MODAL: Unified Add / Edit Model Provider -->
   <dialog id="plan-dialog" class="wide-dialog" closedby="any" aria-labelledby="plan-dialog-title">
     <div class="dialog-header">
-      <h1 id="plan-dialog-title" data-i18n="dialog.plan.addTitle">Add AI Plan</h1>
+      <h1 id="plan-dialog-title" data-i18n="dialog.plan.addTitle">Add Model Provider</h1>
       <button type="button" class="btn ghost icon-btn" data-close-dialog="plan-dialog" aria-label="Close" data-i18n-aria-label="actions.close">✕</button>
     </div>
     <form id="plan-form" class="dialog-body">
@@ -425,6 +462,12 @@
         <div class="preset-chips" id="plan-presets">
           <button type="button" class="preset-chip" data-preset="minimax">MiniMax Token Plan</button>
           <button type="button" class="preset-chip" data-preset="volc">火山引擎 Agent Plan</button>
+          <button type="button" class="preset-chip" data-preset="deepseek">DeepSeek</button>
+          <button type="button" class="preset-chip" data-preset="zhipu">智谱 GLM</button>
+          <button type="button" class="preset-chip" data-preset="bailian">阿里百炼 (Qwen)</button>
+          <button type="button" class="preset-chip" data-preset="moonshot">Kimi (Moonshot)</button>
+          <button type="button" class="preset-chip" data-preset="openrouter">OpenRouter</button>
+          <button type="button" class="preset-chip" data-preset="siliconflow">硅基流动 (SiliconFlow)</button>
           <button type="button" class="preset-chip" data-preset="openai" data-i18n="dialog.plan.presetOpenai">OpenAI Compatible</button>
           <button type="button" class="preset-chip" data-preset="anthropic" data-i18n="dialog.plan.presetAnthropic">Anthropic Compatible</button>
         </div>
@@ -432,12 +475,12 @@
 
       <div class="form-grid">
         <label class="field">
-          <span data-i18n="dialog.plan.displayName">Plan Name</span>
-          <input type="text" name="display_name" required placeholder="My Coding Plan" data-i18n-placeholder="dialog.plan.displayNamePlaceholder" autofocus>
+          <span data-i18n="dialog.plan.displayName">Provider Name</span>
+          <input type="text" name="display_name" required placeholder="e.g. DeepSeek or Volcengine Ark" data-i18n-placeholder="dialog.plan.displayNamePlaceholder" autofocus>
         </label>
         <label class="field">
-          <span data-i18n="dialog.plan.id">Plan ID</span>
-          <input type="text" name="id" required pattern="[a-zA-Z0-9._\-]+" placeholder="my-coding-plan">
+          <span data-i18n="dialog.plan.id">Provider ID</span>
+          <input type="text" name="id" required pattern="[a-zA-Z0-9._\-]+" placeholder="deepseek">
         </label>
         <label class="field">
           <span data-i18n="dialog.plan.providerType">Provider Type</span>
@@ -459,9 +502,17 @@
         <div class="models-editor-head">
           <span class="field-label" data-i18n="dialog.plan.modelsLabel">Available Models</span>
           <div class="inline-actions">
+            <button type="button" class="btn sm secondary" id="btn-fetch-models" data-i18n="dialog.plan.fetchModels">Fetch Models</button>
             <button type="button" class="btn sm ghost" id="btn-toggle-models-json" data-i18n="dialog.plan.switchToJson">Edit as JSON</button>
             <button type="button" class="btn sm secondary" id="btn-add-model-row" data-i18n="dialog.plan.addModel">+ Add Model</button>
           </div>
+        </div>
+        <div id="remote-models-picker" class="remote-models-picker" hidden>
+          <div class="remote-models-picker-head">
+            <span id="remote-models-hint" class="muted"></span>
+            <input type="text" id="remote-models-search" placeholder="Filter remote models..." data-i18n-placeholder="dialog.plan.fetchSearchPlaceholder">
+          </div>
+          <div id="remote-models-list" class="preset-chips"></div>
         </div>
         <div id="model-rows-container" class="model-rows"></div>
         <div id="models-json-wrapper" hidden>
@@ -487,7 +538,7 @@
           </label>
           <label class="field">
             <span data-i18n="dialog.plan.secretRef">Key Reference (auto-generated)</span>
-            <input type="text" name="secret_ref" placeholder="keychain:loa/my-coding-plan">
+            <input type="text" name="secret_ref" placeholder="keychain:loa/deepseek">
           </label>
           <label class="field">
             <span data-i18n="dialog.plan.quotaSource">Quota Tracking</span>
@@ -502,39 +553,7 @@
 
       <div class="dialog-actions">
         <button type="button" class="btn secondary" data-close-dialog="plan-dialog" data-i18n="actions.cancel">Cancel</button>
-        <button type="submit" class="btn primary" data-i18n="dialog.plan.submit">Save Plan</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- MODAL: Terminal Default Plan Binding -->
-  <dialog id="switch-dialog" closedby="any" aria-labelledby="switch-dialog-title">
-    <div class="dialog-header">
-      <h1 id="switch-dialog-title" data-i18n="dialog.switch.title">Set Terminal Default Plan</h1>
-      <button type="button" class="btn ghost icon-btn" data-close-dialog="switch-dialog" aria-label="Close" data-i18n-aria-label="actions.close">✕</button>
-    </div>
-    <form id="switch-form" class="dialog-body">
-      <div id="switch-dialog-error" class="dialog-error" role="alert" hidden></div>
-      <input type="hidden" name="toolId">
-      <p class="muted" data-i18n="dialog.switch.desc">LOA automatically backs up your original CLI settings so you can restore them in one click.</p>
-      <label class="field">
-        <span data-i18n="dialog.switch.plan">Plan</span>
-        <select name="subscriptionId" id="switch-sub-select" required autofocus></select>
-      </label>
-      <label class="field">
-        <span data-i18n="dialog.switch.model">Model</span>
-        <select name="modelId" id="switch-model-select" required></select>
-      </label>
-      <label class="field">
-        <span data-i18n="dialog.switch.mode">Connection Mode</span>
-        <select name="mode">
-          <option value="gateway" data-i18n="dialog.switch.modeGateway">Secure Local Proxy (Recommended — keeps API key in Keychain &amp; tracks usage)</option>
-          <option value="direct" data-i18n="dialog.switch.modeDirect">Direct Upstream (works even when LOA is closed; writes key to tool config)</option>
-        </select>
-      </label>
-      <div class="dialog-actions">
-        <button type="button" class="btn secondary" data-close-dialog="switch-dialog" data-i18n="actions.cancel">Cancel</button>
-        <button type="submit" class="btn primary" data-i18n="dialog.switch.submit">Apply Default Plan</button>
+        <button type="submit" class="btn primary" data-i18n="dialog.plan.submit">Save Provider</button>
       </div>
     </form>
   </dialog>
@@ -543,13 +562,47 @@
   <dialog id="log-dialog" class="wide-dialog" closedby="any" aria-labelledby="log-dialog-title">
     <div class="dialog-header">
       <h1 id="log-dialog-title" data-i18n="dialog.log.title">Task Output Log</h1>
-      <button type="button" class="btn ghost icon-btn" data-close-dialog="log-dialog" aria-label="Close" data-i18n-aria-label="actions.close">✕</button>
+      <button type="button" class="btn ghost icon-btn" data-close-dialog="log-dialog" autofocus aria-label="Close" data-i18n-aria-label="actions.close">✕</button>
     </div>
     <div class="dialog-body">
+      <div id="log-dialog-summary-grid" class="kv-grid"></div>
+      <div id="log-dialog-notice" class="friendly-notice warn" hidden></div>
       <div id="log-dialog-meta" class="muted"></div>
       <pre id="log-dialog-content" class="log-pre"></pre>
       <div class="dialog-actions">
-        <button type="button" class="btn primary" data-close-dialog="log-dialog" autofocus data-i18n="actions.close">Close</button>
+        <button type="button" class="btn secondary" id="btn-copy-log" data-i18n="actions.copy">Copy</button>
+        <button type="button" class="btn primary" data-close-dialog="log-dialog" data-i18n="actions.close">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: Active Local Tool Config Preview -->
+  <dialog id="config-preview-dialog" class="wide-dialog" closedby="any" aria-labelledby="config-preview-title">
+    <div class="dialog-header">
+      <h1 id="config-preview-title" data-i18n="dialog.preview.title">Active Config Preview</h1>
+      <button type="button" class="btn ghost icon-btn" data-close-dialog="config-preview-dialog" autofocus aria-label="Close" data-i18n-aria-label="actions.close">✕</button>
+    </div>
+    <div class="dialog-body">
+      <p class="muted" style="margin: 0;" data-i18n="dialog.preview.desc">API keys and tokens below are automatically masked for safety.</p>
+      <div id="config-preview-body" class="stack"></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn primary" data-close-dialog="config-preview-dialog" data-i18n="actions.close">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: Software Update Available -->
+  <dialog id="update-dialog" closedby="any" aria-labelledby="update-dialog-title">
+    <div class="dialog-header">
+      <h1 id="update-dialog-title" data-i18n="dialog.update.title">Update Available</h1>
+      <button type="button" class="btn ghost icon-btn" data-close-dialog="update-dialog" aria-label="Close" data-i18n-aria-label="actions.close">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div id="update-dialog-version" class="badge accent" style="align-self: flex-start;"></div>
+      <pre id="update-dialog-notes" class="log-pre"></pre>
+      <div class="dialog-actions">
+        <button type="button" class="btn secondary" data-close-dialog="update-dialog" data-i18n="actions.close">Close</button>
+        <button type="button" class="btn primary" id="btn-open-update-release" autofocus data-i18n="dialog.update.openReleaseBtn">Download on GitHub</button>
       </div>
     </div>
   </dialog>
@@ -557,7 +610,7 @@
   <!-- MODAL: Confirm Delete -->
   <dialog id="confirm-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
     <div class="dialog-header">
-      <h1 id="confirm-dialog-title" data-i18n="dialog.confirm.deletePlanTitle">Remove Plan</h1>
+      <h1 id="confirm-dialog-title" data-i18n="dialog.confirm.deletePlanTitle">Remove Model Provider</h1>
       <button type="button" class="btn ghost icon-btn" data-close-dialog="confirm-dialog" aria-label="Close" data-i18n-aria-label="actions.close">✕</button>
     </div>
     <div class="dialog-body">

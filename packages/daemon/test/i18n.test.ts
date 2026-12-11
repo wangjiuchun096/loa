@@ -114,14 +114,14 @@ describe("UI i18n system", () => {
       expect(getIntlLocale()).toBe("zh-CN");
       expect(storage.getItem(STORAGE_KEY)).toBe("zh-CN");
       expect(t("nav.home")).toBe("首页");
-      expect(t("toast.planSaved", { name: "我的套餐" })).toBe("已保存套餐「我的套餐」。");
+      expect(t("toast.planSaved", { name: "DeepSeek" })).toBe("已保存供应商「DeepSeek」。");
 
       expect(setLocale("zh-TW", { storage })).toBe("zh-TW");
       expect(getLocale()).toBe("zh-TW");
       expect(getIntlLocale()).toBe("zh-TW");
       expect(storage.getItem(STORAGE_KEY)).toBe("zh-TW");
       expect(t("nav.home")).toBe("首頁");
-      expect(t("toast.planSaved", { name: "我的方案" })).toBe("已儲存方案「我的方案」。");
+      expect(t("toast.planSaved", { name: "DeepSeek" })).toBe("已儲存供應商「DeepSeek」。");
 
       expect(setLocale("invalid-locale", { storage })).toBe("en");
       expect(getLocale()).toBe("en");

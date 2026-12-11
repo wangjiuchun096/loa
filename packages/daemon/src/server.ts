@@ -35,6 +35,7 @@ import { LocalGatewayServer } from "@loa-ai/gateway";
 import {
   ToolRegistry,
   applyStaticProfile,
+  inspectToolConfigPreview,
   loadStaticProfilesState,
   restoreStaticProfile,
   syncStaticRoutesIntoRegistry,
@@ -73,6 +74,13 @@ const ApplyStaticProfileBodySchema = z.object({
 const SyncPrimaryBodySchema = z.object({
   target: PrimaryToolTargetSchema.default("antigravity"),
   transport: PrimaryToolTransportSchema.default("stdio"),
+});
+
+const FetchModelsBodySchema = z.object({
+  subscriptionId: z.string().min(1).optional(),
+  protocol: z.enum(["openai", "anthropic"]).optional(),
+  baseUrl: z.string().url().optional(),
+  apiKey: z.string().min(1).optional(),
 });
 
 export interface LoaDaemonServerOptions {
@@ -553,6 +561,110 @@ export class LoaDaemonServer {
         return;
       }
 
+      // POST /api/subscriptions/:id/test
+      const subTestMatch = /^\/api\/subscriptions\/([^/]+)\/test$/.exec(pathname);
+      if (subTestMatch && method === "POST") {
+        const subId = decodeURIComponent(subTestMatch[1]!);
+        const { config } = await this.getFreshConfig();
+        const sub = config.subscriptions[subId];
+        if (!sub) {
+          sendJson(res, 404, { error: `Provider "${subId}" not found.` });
+          return;
+        }
+        let apiKey: string;
+        try {
+          apiKey = await this.secretResolver.resolve(sub.auth.secret_ref);
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+        const protocol: "openai" | "anthropic" = sub.endpoints.openai
+          ? "openai"
+          : sub.endpoints.anthropic
+            ? "anthropic"
+            : "openai";
+        const baseUrl =
+          protocol === "openai"
+            ? sub.endpoints.openai
+            : sub.endpoints.anthropic;
+        if (!baseUrl) {
+          sendJson(res, 400, { ok: false, error: "Provider has no testable OpenAI or Anthropic endpoint." });
+          return;
+        }
+        const testModelId = sub.models[0]?.id;
+        const result = await probeProviderEndpoint({
+          protocol,
+          baseUrl,
+          apiKey,
+          modelId: testModelId,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // POST /api/providers/fetch-models
+      if (method === "POST" && pathname === "/api/providers/fetch-models") {
+        const body = await readJsonBody(req);
+        const parsed = FetchModelsBodySchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(res, 400, { error: "Invalid fetch-models payload", issues: parsed.error.issues });
+          return;
+        }
+
+        let protocol = parsed.data.protocol;
+        let baseUrl = parsed.data.baseUrl;
+        let apiKey = parsed.data.apiKey;
+
+        if (parsed.data.subscriptionId) {
+          const { config } = await this.getFreshConfig();
+          const sub = config.subscriptions[parsed.data.subscriptionId];
+          if (sub) {
+            if (!baseUrl) {
+              if (protocol === "anthropic" && sub.endpoints.anthropic) {
+                baseUrl = sub.endpoints.anthropic;
+              } else if (sub.endpoints.openai) {
+                baseUrl = sub.endpoints.openai;
+                protocol = "openai";
+              } else if (sub.endpoints.anthropic) {
+                baseUrl = sub.endpoints.anthropic;
+                protocol = "anthropic";
+              }
+            }
+            if (!apiKey) {
+              try {
+                apiKey = await this.secretResolver.resolve(sub.auth.secret_ref);
+              } catch (err) {
+                sendJson(res, 400, {
+                  ok: false,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+                return;
+              }
+            }
+          }
+        }
+
+        if (!baseUrl || !apiKey) {
+          sendJson(res, 400, {
+            ok: false,
+            error: "Base URL and API key are required to fetch models.",
+          });
+          return;
+        }
+
+        const effectiveProtocol = protocol ?? "openai";
+        const result = await fetchRemoteModelIds({
+          protocol: effectiveProtocol,
+          baseUrl,
+          apiKey,
+        });
+        sendJson(res, result.ok ? 200 : 502, result);
+        return;
+      }
+
       // POST /api/secrets
       if (method === "POST" && pathname === "/api/secrets") {
         const body = await readJsonBody(req);
@@ -636,6 +748,19 @@ export class LoaDaemonServer {
         return;
       }
 
+      // GET /api/tools/:id/config-preview
+      const toolPreviewMatch = /^\/api\/tools\/([^/]+)\/config-preview$/.exec(pathname);
+      if (toolPreviewMatch && method === "GET") {
+        const toolId = decodeURIComponent(toolPreviewMatch[1]!);
+        if (!this.toolRegistry.get(toolId)) {
+          sendJson(res, 400, { error: `Unknown tool "${toolId}".` });
+          return;
+        }
+        const preview = await inspectToolConfigPreview(toolId);
+        sendJson(res, 200, preview);
+        return;
+      }
+
       // POST /api/tools/:id/static-profile
       const toolStaticMatch = /^\/api\/tools\/([^/]+)\/static-profile$/.exec(pathname);
       if (toolStaticMatch && method === "POST") {
@@ -704,8 +829,29 @@ export class LoaDaemonServer {
           sendJson(res, 404, { error: `Run "${runId}" not found.` });
           return;
         }
-        const content = await fsp.readFile(run.logPath, "utf8").catch(() => "(log file unavailable)");
-        sendJson(res, 200, { runId, logPath: run.logPath, content });
+        const resolvedLogPath = run.logPath ? path.resolve(expandHome(run.logPath)) : "";
+        let content: string | null = null;
+        let logAvailable = false;
+        let logError: string | undefined;
+        if (resolvedLogPath) {
+          try {
+            content = await fsp.readFile(resolvedLogPath, "utf8");
+            logAvailable = true;
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            logError = code === "ENOENT" ? "ENOENT" : err instanceof Error ? err.message : String(err);
+          }
+        } else {
+          logError = "MISSING_PATH";
+        }
+        sendJson(res, 200, {
+          runId,
+          logPath: resolvedLogPath || run.logPath,
+          logAvailable,
+          logError,
+          content: content ?? run.summary ?? "",
+          run,
+        });
         return;
       }
 
@@ -995,4 +1141,231 @@ async function inspectPrimaryTools(config: LoaConfig): Promise<PrimaryToolStatus
       };
     })
   );
+}
+
+function buildModelsUrls(baseUrl: string, protocol: "openai" | "anthropic"): string[] {
+  const clean = baseUrl.replace(/\/+$/, "");
+  if (protocol === "anthropic") {
+    return clean.endsWith("/v1") ? [`${clean}/models`] : [`${clean}/v1/models`, `${clean}/models`];
+  }
+  return clean.endsWith("/v1") || /\/v\d+$/.test(clean)
+    ? [`${clean}/models`]
+    : [`${clean}/models`, `${clean}/v1/models`];
+}
+
+function buildAuthHeaders(protocol: "openai" | "anthropic", apiKey: string): Record<string, string> {
+  if (protocol === "anthropic") {
+    return {
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+      accept: "application/json",
+    };
+  }
+  return {
+    authorization: `Bearer ${apiKey}`,
+    accept: "application/json",
+  };
+}
+
+function extractModelIdsFromPayload(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object") return [];
+  const obj = payload as Record<string, unknown>;
+  const list = Array.isArray(obj["data"])
+    ? obj["data"]
+    : Array.isArray(obj["models"])
+      ? obj["models"]
+      : Array.isArray(payload)
+        ? payload
+        : [];
+  const ids = new Set<string>();
+  for (const item of list) {
+    if (typeof item === "string" && item.trim()) {
+      ids.add(item.trim());
+    } else if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      const rawId = rec["id"] ?? rec["name"] ?? rec["model"];
+      if (typeof rawId === "string" && rawId.trim()) {
+        ids.add(rawId.trim().replace(/^models\//, ""));
+      }
+    }
+  }
+  return Array.from(ids).sort((a, b) => a.localeCompare(b));
+}
+
+async function fetchRemoteModelIds(input: {
+  protocol: "openai" | "anthropic";
+  baseUrl: string;
+  apiKey: string;
+}): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  endpoint: string;
+  models: string[];
+  error?: string;
+}> {
+  const candidates = buildModelsUrls(input.baseUrl, input.protocol);
+  const headers = buildAuthHeaders(input.protocol, input.apiKey);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  const startedAt = Date.now();
+
+  try {
+    let lastError = "Failed to fetch models.";
+    let lastUrl = candidates[0] ?? input.baseUrl;
+
+    for (const url of candidates) {
+      lastUrl = url;
+      try {
+        const res = await fetch(url, { method: "GET", headers, signal: controller.signal });
+        const latencyMs = Date.now() - startedAt;
+        if (res.status === 401 || res.status === 403) {
+          return {
+            ok: false,
+            latencyMs,
+            endpoint: url,
+            models: [],
+            error: `Authentication failed (HTTP ${res.status}). Check your API key.`,
+          };
+        }
+        if (!res.ok) {
+          lastError = `HTTP ${res.status} from ${url}`;
+          continue;
+        }
+        const json = await res.json().catch(() => null);
+        const models = extractModelIdsFromPayload(json);
+        return {
+          ok: true,
+          latencyMs,
+          endpoint: url,
+          models,
+        };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    return {
+      ok: false,
+      latencyMs: Date.now() - startedAt,
+      endpoint: lastUrl,
+      models: [],
+      error: lastError,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeProviderEndpoint(input: {
+  protocol: "openai" | "anthropic";
+  baseUrl: string;
+  apiKey: string;
+  modelId?: string;
+}): Promise<{
+  ok: boolean;
+  status?: number;
+  latencyMs: number;
+  endpoint: string;
+  protocol: "openai" | "anthropic";
+  modelCount?: number;
+  error?: string;
+}> {
+  const modelsRes = await fetchRemoteModelIds(input);
+  if (modelsRes.ok) {
+    return {
+      ok: true,
+      status: 200,
+      latencyMs: modelsRes.latencyMs,
+      endpoint: modelsRes.endpoint,
+      protocol: input.protocol,
+      modelCount: modelsRes.models.length,
+    };
+  }
+
+  // If authentication explicitly failed, return immediately without sending a completion
+  if (modelsRes.error && /HTTP 401|HTTP 403/i.test(modelsRes.error)) {
+    return {
+      ok: false,
+      status: modelsRes.error.includes("401") ? 401 : 403,
+      latencyMs: modelsRes.latencyMs,
+      endpoint: modelsRes.endpoint,
+      protocol: input.protocol,
+      error: modelsRes.error,
+    };
+  }
+
+  // Some providers (e.g. coding/agent plan endpoints) don't expose /models — try a tiny 1-token probe
+  if (input.modelId) {
+    const clean = input.baseUrl.replace(/\/+$/, "");
+    const probeUrl =
+      input.protocol === "anthropic"
+        ? clean.endsWith("/v1")
+          ? `${clean}/messages`
+          : `${clean}/v1/messages`
+        : `${clean}/chat/completions`;
+    const headers: Record<string, string> = {
+      ...buildAuthHeaders(input.protocol, input.apiKey),
+      "content-type": "application/json",
+    };
+    const payload =
+      input.protocol === "anthropic"
+        ? {
+            model: input.modelId,
+            max_tokens: 1,
+            messages: [{ role: "user", content: "ping" }],
+          }
+        : {
+            model: input.modelId,
+            max_tokens: 1,
+            messages: [{ role: "user", content: "ping" }],
+          };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    const startedAt = Date.now();
+    try {
+      const res = await fetch(probeUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      const latencyMs = Date.now() - startedAt;
+      if (res.ok) {
+        return {
+          ok: true,
+          status: res.status,
+          latencyMs,
+          endpoint: probeUrl,
+          protocol: input.protocol,
+        };
+      }
+      const errText = await res.text().catch(() => "");
+      return {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        endpoint: probeUrl,
+        protocol: input.protocol,
+        error: `HTTP ${res.status}${errText ? `: ${errText.slice(0, 180)}` : ""}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        endpoint: probeUrl,
+        protocol: input.protocol,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    ok: false,
+    latencyMs: modelsRes.latencyMs,
+    endpoint: modelsRes.endpoint,
+    protocol: input.protocol,
+    error: modelsRes.error ?? "Endpoint probe failed.",
+  };
 }

@@ -61,8 +61,157 @@ const PLAN_PRESETS = {
       },
     ],
   },
+  deepseek: {
+    id: "deepseek",
+    display_name: "DeepSeek",
+    provider_type: "openai_compatible",
+    endpoint_openai: "https://api.deepseek.com/v1",
+    endpoint_anthropic: "https://api.deepseek.com/anthropic",
+    endpoint_image_gen: "",
+    quota_source: "local_ledger",
+    quota_extra: { reset_cycle: "monthly" },
+    models: [
+      {
+        id: "deepseek-chat",
+        alias: "ds-v3",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+      {
+        id: "deepseek-reasoner",
+        alias: "ds-r1",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+    ],
+  },
+  zhipu: {
+    id: "zhipu-glm",
+    display_name: "智谱 GLM",
+    provider_type: "openai_compatible",
+    endpoint_openai: "https://open.bigmodel.cn/api/paas/v4",
+    endpoint_anthropic: "https://open.bigmodel.cn/api/anthropic",
+    endpoint_image_gen: "",
+    quota_source: "local_ledger",
+    quota_extra: { reset_cycle: "monthly" },
+    models: [
+      {
+        id: "glm-4.7",
+        alias: "glm47",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+      {
+        id: "glm-4.5-air",
+        alias: "glm-air",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+    ],
+  },
+  bailian: {
+    id: "aliyun-bailian",
+    display_name: "阿里百炼 (Qwen)",
+    provider_type: "openai_compatible",
+    endpoint_openai: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    endpoint_anthropic: "https://dashscope.aliyuncs.com/apps/anthropic",
+    endpoint_image_gen: "",
+    quota_source: "local_ledger",
+    quota_extra: { reset_cycle: "monthly" },
+    models: [
+      {
+        id: "qwen3-coder-plus",
+        alias: "qwen-coder",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 256000,
+      },
+      {
+        id: "qwen-max",
+        alias: "qwen-max",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+    ],
+  },
+  moonshot: {
+    id: "moonshot-kimi",
+    display_name: "Kimi (Moonshot)",
+    provider_type: "openai_compatible",
+    endpoint_openai: "https://api.moonshot.cn/v1",
+    endpoint_anthropic: "https://api.moonshot.cn/anthropic",
+    endpoint_image_gen: "",
+    quota_source: "local_ledger",
+    quota_extra: { reset_cycle: "monthly" },
+    models: [
+      {
+        id: "kimi-k2-0905-preview",
+        alias: "kimi-k2",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 256000,
+      },
+    ],
+  },
+  openrouter: {
+    id: "openrouter",
+    display_name: "OpenRouter",
+    provider_type: "openai_compatible",
+    endpoint_openai: "https://openrouter.ai/api/v1",
+    endpoint_anthropic: "",
+    endpoint_image_gen: "",
+    quota_source: "local_ledger",
+    quota_extra: { reset_cycle: "monthly" },
+    models: [
+      {
+        id: "anthropic/claude-sonnet-4",
+        alias: "or-sonnet",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 200000,
+      },
+      {
+        id: "openai/gpt-4.1",
+        alias: "or-gpt41",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+    ],
+  },
+  siliconflow: {
+    id: "siliconflow",
+    display_name: "硅基流动 (SiliconFlow)",
+    provider_type: "openai_compatible",
+    endpoint_openai: "https://api.siliconflow.cn/v1",
+    endpoint_anthropic: "",
+    endpoint_image_gen: "",
+    quota_source: "local_ledger",
+    quota_extra: { reset_cycle: "monthly" },
+    models: [
+      {
+        id: "deepseek-ai/DeepSeek-V3",
+        alias: "sf-dsv3",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+      {
+        id: "Qwen/Qwen2.5-Coder-32B-Instruct",
+        alias: "sf-qwen-coder",
+        capabilities: ["text", "coding"],
+        preferred_protocol: "openai",
+        context_window: 128000,
+      },
+    ],
+  },
   openai: {
-    id: "openai-plan",
+    id: "openai-provider",
     display_name: "OpenAI Compatible",
     provider_type: "openai_compatible",
     endpoint_openai: "https://api.openai.com/v1",
@@ -81,7 +230,7 @@ const PLAN_PRESETS = {
     ],
   },
   anthropic: {
-    id: "anthropic-plan",
+    id: "anthropic-provider",
     display_name: "Anthropic Compatible",
     provider_type: "anthropic_compatible",
     endpoint_openai: "",
@@ -166,19 +315,45 @@ let cachedSystemData = null;
 let cachedRoutingState = null;
 let cachedDesktopStatus = null;
 
+const ONBOARDING_STORAGE_KEY = "loa.ui.onboarding.pref";
+
+function loadOnboardingPref() {
+  try {
+    const val = localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    if (val === "hidden" || val === "shown") return val;
+  } catch {
+    // Ignore storage errors
+  }
+  return "auto";
+}
+
+function saveOnboardingPref(pref) {
+  try {
+    if (pref === "auto") localStorage.removeItem(ONBOARDING_STORAGE_KEY);
+    else localStorage.setItem(ONBOARDING_STORAGE_KEY, pref);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 let serviceOnline = true;
 let activeSection = "home";
 let activeActivityTab = "runs";
 let selectedPrimaryTransport = "stdio";
-let onboardingDismissed = false;
+let onboardingPref = loadOnboardingPref();
+let activeCliToolId = "claude";
+let selectedCliSwitchMode = "gateway";
 
+const providerTestResults = new Map();
+let fetchedRemoteModels = [];
 let activePlanDialogEditId = null;
 let activePlanPresetExtra = null;
 let planJsonMode = false;
 let planEditorModels = [];
 let activeSecretDialogPlanName = null;
-let activeSwitchDialogTool = null;
-let activeLogDialogRunId = null;
+let activeLogDialogData = null;
+let activePreviewToolId = null;
+let pendingUpdateReleaseUrl = null;
 let pendingDeletePlan = null;
 
 const loadSeq = {
@@ -325,16 +500,66 @@ async function withBusyButton(btn, fn) {
   }
 }
 
-let toastTimer = null;
-function showToast(message, kind = "ok") {
-  const el = document.getElementById("toast-banner");
-  el.textContent = message;
-  el.className = `toast ${kind}`;
-  el.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    el.hidden = true;
-  }, 4500);
+async function openExternalUrl(url) {
+  if (!url) return;
+  if (IS_TAURI) {
+    await tauriInvoke("open_external_url", { url });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  ta.remove();
+}
+
+function showToast(message, kind = "ok", durationMs = kind === "err" ? 6000 : 4500) {
+  const stack = document.getElementById("toast-stack");
+  if (!stack) return;
+
+  while (stack.children.length >= 4) {
+    stack.firstElementChild?.remove();
+  }
+
+  const item = document.createElement("div");
+  item.className = `toast-item ${kind}`;
+  item.setAttribute("role", kind === "err" ? "alert" : "status");
+
+  const body = document.createElement("div");
+  body.className = "toast-body";
+  body.textContent = message;
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close";
+  closeBtn.setAttribute("aria-label", t("actions.close"));
+  closeBtn.textContent = "✕";
+
+  const removeToast = () => {
+    if (!item.isConnected) return;
+    item.classList.add("leaving");
+    setTimeout(() => item.remove(), 180);
+  };
+
+  closeBtn.addEventListener("click", removeToast);
+  item.appendChild(body);
+  item.appendChild(closeBtn);
+  stack.appendChild(item);
+
+  if (durationMs > 0) {
+    setTimeout(removeToast, durationMs);
+  }
 }
 
 function updateSectionHeader(section = activeSection) {
@@ -354,18 +579,29 @@ function updateSectionHeader(section = activeSection) {
 function updateServiceBadge() {
   const dot = document.getElementById("service-dot");
   const label = document.getElementById("service-status-label");
+  const meta = document.getElementById("service-meta");
   if (dot) {
     dot.className = `status-dot ${serviceOnline ? "ok" : "err"}`;
   }
   if (label) {
     label.textContent = t(serviceOnline ? "service.online" : "service.offline");
   }
-  if (cachedOverview) {
-    document.getElementById("service-meta").textContent = t("service.meta", {
-      host: cachedOverview.daemon.baseUrl.replace(/^http:\/\//, ""),
-      pid: cachedOverview.daemon.pid,
+  const daemonInfo = cachedSystemData || cachedOverview?.daemon;
+  if (meta && daemonInfo?.baseUrl) {
+    meta.textContent = t("service.meta", {
+      host: daemonInfo.baseUrl.replace(/^http:\/\//, ""),
+      pid: daemonInfo.pid,
     });
   }
+}
+
+function renderOnboardingToggleUI() {
+  const btn = document.getElementById("btn-toggle-onboarding");
+  if (!btn) return;
+  const isShown = onboardingPref !== "hidden";
+  btn.textContent = t(isShown ? "settings.onboardingOn" : "settings.onboardingOff");
+  btn.className = isShown ? "btn primary" : "btn secondary";
+  btn.setAttribute("aria-pressed", isShown ? "true" : "false");
 }
 
 function installDialogLightDismissFallback() {
@@ -841,9 +1077,16 @@ function renderFriendlyQuotaBlock(
 
 // ---------- HOME ----------
 
+function translateToolName(toolId) {
+  const key = `cli.toolName.${toolId}`;
+  const translated = t(key);
+  return translated === key ? toolId : translated;
+}
+
 function renderOnboarding(data) {
   const container = document.getElementById("onboarding-card");
-  if (!data || onboardingDismissed) {
+  renderOnboardingToggleUI();
+  if (!data || onboardingPref === "hidden") {
     container.hidden = true;
     return;
   }
@@ -854,15 +1097,15 @@ function renderOnboarding(data) {
   const missingKeyPlan = (data.quotas || []).find(
     (q) => q.enabled !== false && !q.secretStatus?.available
   );
-  const connectedPrimary = (data.primaryTools || []).filter((p) => p.mcpSynced);
   const installedCli = (data.tools || []).filter((tool) => tool.installed);
+  const connectedPrimary = (data.primaryTools || []).filter((p) => p.mcpSynced);
 
   const step1Done = readyPlans.length > 0;
-  const step2Done = connectedPrimary.length > 0;
-  const step3Done = installedCli.length > 0;
+  const step2Done = installedCli.length > 0;
+  const step3Done = connectedPrimary.length > 0;
   const doneCount = [step1Done, step2Done, step3Done].filter(Boolean).length;
 
-  if (doneCount === 3) {
+  if (onboardingPref === "auto" && doneCount === 3) {
     container.hidden = true;
     return;
   }
@@ -875,11 +1118,11 @@ function renderOnboarding(data) {
 
   const step2ActionHtml = step2Done
     ? `<span class="badge ok">${esc(t("home.stepDone"))}</span>`
-    : `<button type="button" class="btn sm primary" data-jump="primary">${esc(t("home.step2Action"))}</button>`;
+    : `<button type="button" class="btn sm primary" data-jump="cli">${esc(t("home.step2Action"))}</button>`;
 
   const step3ActionHtml = step3Done
     ? `<span class="badge ok">${esc(t("home.stepDone"))}</span>`
-    : `<button type="button" class="btn sm secondary" data-jump="cli">${esc(t("home.step3Action"))}</button>`;
+    : `<button type="button" class="btn sm secondary" data-jump="primary">${esc(t("home.step3Action"))}</button>`;
 
   container.innerHTML = `
     <div class="onboarding-head">
@@ -910,7 +1153,7 @@ function renderOnboarding(data) {
         </div>
         <p class="step-desc">${esc(
           step2Done
-            ? t("home.step2DescReady", { count: connectedPrimary.length })
+            ? t("home.step2DescReady", { count: installedCli.length })
             : t("home.step2DescTodo")
         )}</p>
         <div class="step-foot">${step2ActionHtml}</div>
@@ -923,7 +1166,7 @@ function renderOnboarding(data) {
         </div>
         <p class="step-desc">${esc(
           step3Done
-            ? t("home.step3DescReady", { count: installedCli.length })
+            ? t("home.step3DescReady", { count: connectedPrimary.length })
             : t("home.step3DescTodo")
         )}</p>
         <div class="step-foot">${step3ActionHtml}</div>
@@ -1110,6 +1353,19 @@ function renderPlans() {
           })}</div>`
         : "";
 
+      const testRes = providerTestResults.get(plan.id);
+      const testBadgeHtml = testRes
+        ? testRes.ok
+          ? `<div class="test-result-pill ok">${esc(
+              typeof testRes.modelCount === "number" && testRes.modelCount > 0
+                ? t("plans.testOkWithModels", { ms: testRes.latencyMs, count: testRes.modelCount })
+                : t("plans.testOk", { ms: testRes.latencyMs })
+            )}</div>`
+          : `<div class="test-result-pill err">${esc(
+              t("plans.testFail", { error: testRes.error || "Error" })
+            )}</div>`
+        : "";
+
       return `
         <article class="card">
           <div class="card-head">
@@ -1122,6 +1378,7 @@ function renderPlans() {
             ${statusBadge}
           </div>
           ${quotaBlock}
+          ${testBadgeHtml}
           ${localUsageHtml}
           <div class="model-list">${modelsHtml}</div>
           <div class="card-actions">
@@ -1131,6 +1388,9 @@ function renderPlans() {
               data-set-secret-ref="${esc(plan.auth.secret_ref)}">
               ${esc(plan.secretStatus.available ? t("plans.updateKeyBtn") : t("plans.setKeyBtn"))}
             </button>
+            <button type="button" class="btn sm secondary" data-test-plan="${esc(plan.id)}" ${
+              plan.secretStatus.available ? "" : "disabled"
+            }>${esc(t("plans.testBtn"))}</button>
             <button type="button" class="btn sm secondary" data-edit-plan="${esc(plan.id)}">${esc(
               t("actions.edit")
             )}</button>
@@ -1228,67 +1488,225 @@ async function loadPrimaryTools() {
   renderPrimaryTools(cachedPrimaryTools);
 }
 
-// ---------- CLI TOOLS ----------
+// ---------- LOCAL TOOLS (cc-switch style one-click provider switching) ----------
+
+function isDirectModeCompatible(plan, tool) {
+  const toolProtocols = tool?.supportedProtocols || [];
+  if (toolProtocols.length === 0) return true;
+  return toolProtocols.some((p) => Boolean(plan?.endpoints?.[p]));
+}
 
 function renderCliTools(toolsData = cachedToolsData) {
   if (!toolsData) return;
+  const tools = toolsData.tools || [];
   const staticProfiles = toolsData.staticProfiles || {};
-  const container = document.getElementById("cli-tools-list");
+  const tabsEl = document.getElementById("cli-tool-tabs");
+  const headerEl = document.getElementById("cli-tool-header");
+  const gridEl = document.getElementById("cli-providers-grid");
+  if (!tabsEl || !headerEl || !gridEl) return;
 
-  container.innerHTML = toolsData.tools
+  if (tools.length === 0) {
+    tabsEl.innerHTML = "";
+    headerEl.innerHTML = "";
+    gridEl.innerHTML = "";
+    return;
+  }
+
+  if (!tools.some((tool) => tool.id === activeCliToolId)) {
+    activeCliToolId = (tools.find((tItem) => tItem.installed) || tools[0]).id;
+  }
+
+  // 1. Render tool switcher tabs
+  tabsEl.innerHTML = tools
     .map((tool) => {
-      const active = staticProfiles[tool.id];
-      const installBadge = tool.installed
-        ? `<span class="badge ok">${esc(t("cli.badge.installed"))}</span>`
-        : `<span class="badge err">${esc(t("cli.badge.notFound"))}</span>`;
-      const descKey = `cli.desc.${tool.id}`;
-      const descText = t(descKey) === descKey ? "" : t(descKey);
-      const modeLabel = active
-        ? t(active.mode === "direct" ? "cli.modeDirect" : "cli.modeGateway")
+      const isSelected = tool.id === activeCliToolId;
+      const isActiveLoa = Boolean(staticProfiles[tool.id]);
+      const dotCls = isActiveLoa ? "active" : tool.installed ? "installed" : "";
+      return `
+        <button type="button" class="tool-tab" role="tab" aria-selected="${isSelected ? "true" : "false"}" data-cli-tool-tab="${esc(tool.id)}">
+          <span class="tool-tab-dot ${dotCls}" aria-hidden="true"></span>
+          <span>${esc(translateToolName(tool.id))}</span>
+        </button>`;
+    })
+    .join("");
+
+  const currentTool = tools.find((tool) => tool.id === activeCliToolId) || tools[0];
+  const activeProfile = staticProfiles[currentTool.id] || null;
+  const descKey = `cli.desc.${currentTool.id}`;
+  const descText = t(descKey) === descKey ? "" : t(descKey);
+  const installBadge = currentTool.installed
+    ? `<span class="badge ok">${esc(t("cli.badge.installed"))}${currentTool.version ? ` · ${esc(currentTool.version)}` : ""}</span>`
+    : `<span class="badge">${esc(t("cli.badge.notFound"))}</span>`;
+  const activeBadge = activeProfile
+    ? `<span class="badge accent">${esc(t("cli.badge.usingLoa"))}</span>`
+    : `<span class="badge">${esc(t("cli.badge.native"))}</span>`;
+
+  const activeProviderObj = activeProfile
+    ? cachedPlans.find((p) => p.id === activeProfile.subscriptionId)
+    : null;
+  const activeSummaryHtml = activeProfile
+    ? `<div class="friendly-notice">
+         <span class="friendly-notice-text">${esc(
+           t("cli.activeSummary", {
+             provider: activeProviderObj?.display_name || activeProfile.subscriptionId,
+             model: activeProfile.modelId,
+             mode: t(activeProfile.mode === "direct" ? "cli.modeDirect" : "cli.modeGateway"),
+           })
+         )}</span>
+         <div class="card-meta-list">
+           <div>${esc(t("cli.configLabel"))} <code>${esc(activeProfile.targetConfigPath)}</code></div>
+         </div>
+       </div>`
+    : `<p class="muted" style="margin: 0;">${esc(t("cli.noOverride"))}</p>`;
+
+  // 2. Render active tool toolbar & switch mode control
+  headerEl.innerHTML = `
+    <div class="tool-active-banner-top">
+      <div>
+        <div class="tool-active-banner-title">
+          <h2>${esc(translateToolName(currentTool.id))}</h2>
+          ${installBadge}
+          ${activeBadge}
+        </div>
+        ${descText ? `<p class="muted" style="margin: 4px 0 0;">${esc(descText)}</p>` : ""}
+        <div class="card-meta-list" style="margin-top: 6px;">
+          ${
+            currentTool.binaryPath
+              ? `<div>${esc(t("cli.binaryLabel"))} <code>${esc(currentTool.binaryPath)}</code></div>`
+              : `<div>${esc(t("cli.notDetected"))}</div>`
+          }
+        </div>
+      </div>
+      <div class="inline-actions">
+        <button type="button" class="btn sm secondary" id="btn-preview-tool-config" data-preview-tool="${esc(currentTool.id)}">
+          ${esc(t("cli.previewConfigBtn"))}
+        </button>
+        ${
+          activeProfile
+            ? `<button type="button" class="btn sm danger" id="btn-restore-active-tool" data-restore-switch="${esc(currentTool.id)}">
+                 ${esc(t("cli.restoreBtn"))}
+               </button>`
+            : ""
+        }
+      </div>
+    </div>
+    ${activeSummaryHtml}
+    <div class="tool-active-banner-bottom">
+      <div class="inline-actions">
+        <span class="mode-picker-label">${esc(t("cli.modeLabel"))}</span>
+        <div class="segmented" id="cli-mode-segmented">
+          <button type="button" class="seg-btn ${selectedCliSwitchMode === "gateway" ? "active" : ""}" data-cli-switch-mode="gateway">${esc(t("cli.modeGateway"))}</button>
+          <button type="button" class="seg-btn ${selectedCliSwitchMode === "direct" ? "active" : ""}" data-cli-switch-mode="direct">${esc(t("cli.modeDirect"))}</button>
+        </div>
+      </div>
+      <span class="muted">${esc(
+        t(selectedCliSwitchMode === "direct" ? "cli.modeHelpDirect" : "cli.modeHelpGateway")
+      )}</span>
+    </div>`;
+
+  // 3. Render one-click provider switch cards
+  if (!cachedPlans || cachedPlans.length === 0) {
+    gridEl.innerHTML = `
+      <div class="card">
+        <p class="muted" style="margin: 0;">${esc(t("cli.noProviders"))}</p>
+        <div class="card-actions">
+          <button type="button" class="btn sm primary" data-jump="plans">${esc(t("cli.goAddProvider"))}</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  gridEl.innerHTML = cachedPlans
+    .map((plan) => {
+      const isCurrentProvider = activeProfile?.subscriptionId === plan.id;
+      const compatModels = (plan.models || []).filter(
+        (m) => m.capabilities.includes("coding") || m.capabilities.includes("text")
+      );
+      const selectedModelId =
+        isCurrentProvider && compatModels.some((m) => m.id === activeProfile.modelId)
+          ? activeProfile.modelId
+          : compatModels[0]?.id || "";
+      const directCompatible = isDirectModeCompatible(plan, currentTool);
+      const directBlocked = selectedCliSwitchMode === "direct" && !directCompatible;
+      const keyReady = Boolean(plan.secretStatus?.available);
+      const canActivate = plan.enabled && keyReady && compatModels.length > 0 && !directBlocked;
+      const exactActiveMatch =
+        isCurrentProvider &&
+        activeProfile.modelId === selectedModelId &&
+        activeProfile.mode === selectedCliSwitchMode;
+
+      const statusBadge = isCurrentProvider
+        ? `<span class="badge accent">${esc(t("cli.providerCard.activeBadge"))}</span>`
+        : !plan.enabled
+          ? `<span class="badge">${esc(t("plans.badge.disabled"))}</span>`
+          : keyReady
+            ? `<span class="badge ok">${esc(t("plans.badge.ready"))}</span>`
+            : `<span class="badge err">${esc(t("plans.badge.missingKey"))}</span>`;
+
+      const modelSelectHtml =
+        compatModels.length > 0
+          ? `<div class="card-model-picker">
+               <label>${esc(t("cli.providerCard.modelLabel"))}</label>
+               <select data-cli-model-select="${esc(plan.id)}">
+                 ${compatModels
+                   .map(
+                     (m) =>
+                       `<option value="${esc(m.id)}" ${m.id === selectedModelId ? "selected" : ""}>${esc(m.id)}${m.alias ? ` (${esc(m.alias)})` : ""}</option>`
+                   )
+                   .join("")}
+               </select>
+             </div>`
+          : `<p class="muted" style="margin: 0;">${esc(t("cli.providerCard.noCompatModels"))}</p>`;
+
+      const warningHtml = directBlocked
+        ? `<div class="friendly-notice warn">
+             <span class="friendly-notice-text">${esc(
+               t("cli.providerCard.directUnsupported", {
+                 protocol: (currentTool.supportedProtocols || []).join(" / "),
+               })
+             )}</span>
+           </div>`
         : "";
 
-      const activeBlock = active
-        ? `
-          <div class="friendly-notice">
-            <span class="friendly-notice-text">${esc(t("cli.activeTitle", { mode: modeLabel }))}</span>
-            <div class="card-meta-list">
-              <div><strong>${esc(active.subscriptionId)}</strong> / <code>${esc(active.modelId)}</code></div>
-              <div>${esc(t("cli.targetLine", { path: active.targetConfigPath }))}</div>
-            </div>
-          </div>`
-        : `<p class="muted" style="margin: 0;">${esc(t("cli.noOverride"))}</p>`;
+      const actionBtnHtml = !keyReady
+        ? `<button type="button" class="btn sm primary"
+             data-set-secret-plan="${esc(plan.id)}"
+             data-set-secret-name="${esc(plan.display_name)}"
+             data-set-secret-ref="${esc(plan.auth.secret_ref)}">
+             ${esc(t("plans.setKeyBtn"))}
+           </button>`
+        : `<button type="button" class="btn sm ${exactActiveMatch ? "secondary" : "primary"}"
+             data-activate-cli-provider="${esc(plan.id)}"
+             data-activate-tool="${esc(currentTool.id)}"
+             ${canActivate ? "" : "disabled"}>
+             ${esc(
+               exactActiveMatch
+                 ? t("cli.providerCard.activeBtn")
+                 : isCurrentProvider
+                   ? t("cli.providerCard.reapplyBtn")
+                   : t("cli.providerCard.applyBtn")
+             )}
+           </button>`;
 
       return `
-        <article class="card">
+        <article class="card provider-switch-card ${isCurrentProvider ? "active-provider" : ""}" data-cli-provider-card="${esc(plan.id)}">
           <div class="card-head">
             <div>
-              <h3 class="card-title">${esc(tool.id)}</h3>
-              <div class="card-id">${esc(tool.installed ? tool.version || "" : t("cli.notDetected"))}</div>
+              <h3 class="card-title">${esc(plan.display_name)}</h3>
+              <div class="card-id">${esc(translateProvider(plan.provider_type))} · ${esc(plan.id)}</div>
             </div>
-            ${installBadge}
+            ${statusBadge}
           </div>
-          ${descText ? `<p class="muted" style="margin: 0;">${esc(descText)}</p>` : ""}
-          ${
-            tool.binaryPath
-              ? `<div class="card-meta-list"><div>${esc(t("cli.binaryLabel"))} <code>${esc(tool.binaryPath)}</code></div></div>`
-              : ""
-          }
-          ${activeBlock}
+          ${modelSelectHtml}
+          ${warningHtml}
           <div class="card-actions">
-            <button type="button" class="btn sm ${active ? "secondary" : "primary"}" data-open-switch="${esc(tool.id)}">
-              ${esc(active ? t("cli.changePlanBtn") : t("cli.setPlanBtn"))}
-            </button>
-            ${
-              active
-                ? `<button type="button" class="btn sm danger" data-restore-switch="${esc(tool.id)}">${esc(
-                    t("cli.restoreBtn")
-                  )}</button>`
-                : ""
-            }
+            ${actionBtnHtml}
           </div>
         </article>`;
     })
     .join("");
+
+  syncAllCustomSelects(gridEl);
 }
 
 async function loadCliTools() {
@@ -1298,6 +1716,10 @@ async function loadCliTools() {
   cachedPlans = subsData.subscriptions;
   cachedPlansLoaded = true;
   cachedToolsData = toolsData;
+  const activeProfile = toolsData.staticProfiles?.[activeCliToolId];
+  if (activeProfile?.mode === "direct" || activeProfile?.mode === "gateway") {
+    selectedCliSwitchMode = activeProfile.mode;
+  }
   renderCliTools(toolsData);
 }
 
@@ -1500,6 +1922,8 @@ async function evaluateRouting() {
 // ---------- SETTINGS ----------
 
 function renderSettings(data = cachedSystemData) {
+  renderOnboardingToggleUI();
+  updateServiceBadge();
   if (!data) return;
 
   const summaryItems = [
@@ -1735,10 +2159,125 @@ function renderDesktopStatusUI() {
   }
 }
 
+function renderLogDialog(data) {
+  if (!data) return;
+  const run = data.run || null;
+  document.getElementById("log-dialog-title").textContent = t("dialog.log.titleForRun", {
+    runId: data.runId,
+  });
+
+  const summaryGrid = document.getElementById("log-dialog-summary-grid");
+  if (summaryGrid) {
+    if (run) {
+      const statusText = `${translateStatus(run.status)}${
+        run.exitCode !== null && run.exitCode !== undefined ? ` (exit ${run.exitCode})` : ""
+      }`;
+      const kvItems = [
+        [t("dialog.log.metaTool"), translateToolName(run.tool)],
+        [t("dialog.log.metaProvider"), `${run.subscription} / ${run.model}`],
+        [t("dialog.log.metaStatus"), statusText],
+        [t("dialog.log.metaMetrics"), `${fmtDuration(run.durationMs)} · ${fmtNumber(run.totalTokens)} tokens`],
+        [t("dialog.log.metaCwd"), run.cwd || "-"],
+        [
+          t("dialog.log.metaFiles"),
+          Array.isArray(run.changedFiles) && run.changedFiles.length > 0
+            ? run.changedFiles.join(", ")
+            : "-",
+        ],
+      ];
+      if (run.promptPreview) {
+        kvItems.push([t("dialog.log.metaPrompt"), run.promptPreview]);
+      }
+      summaryGrid.innerHTML = kvItems
+        .map(
+          ([k, v]) => `
+            <div class="kv-item">
+              <div class="k">${esc(k)}</div>
+              <div class="v">${esc(v)}</div>
+            </div>`
+        )
+        .join("");
+      summaryGrid.hidden = false;
+    } else {
+      summaryGrid.innerHTML = "";
+      summaryGrid.hidden = true;
+    }
+  }
+
+  const noticeEl = document.getElementById("log-dialog-notice");
+  if (noticeEl) {
+    if (data.logAvailable === false) {
+      noticeEl.textContent = t("dialog.log.missingNotice", {
+        reason: data.logError || "ENOENT",
+      });
+      noticeEl.hidden = false;
+    } else {
+      noticeEl.textContent = "";
+      noticeEl.hidden = true;
+    }
+  }
+
+  document.getElementById("log-dialog-meta").textContent = data.logPath || "";
+  const contentText = (data.content || "").trim();
+  document.getElementById("log-dialog-content").textContent =
+    contentText || t("dialog.log.emptyOutput");
+}
+
+function renderRemoteModelsPicker(filter = "") {
+  const listEl = document.getElementById("remote-models-list");
+  if (!listEl) return;
+  const q = filter.trim().toLowerCase();
+  const visible = q
+    ? fetchedRemoteModels.filter((id) => id.toLowerCase().includes(q))
+    : fetchedRemoteModels;
+  if (visible.length === 0) {
+    listEl.innerHTML = `<span class="muted">${esc(t("select.empty"))}</span>`;
+    return;
+  }
+  listEl.innerHTML = visible
+    .slice(0, 120)
+    .map(
+      (id) =>
+        `<button type="button" class="preset-chip" data-pick-remote-model="${esc(id)}">+ ${esc(id)}</button>`
+    )
+    .join("");
+}
+
+function renderConfigPreviewDialog(toolId, previewData) {
+  activePreviewToolId = toolId;
+  document.getElementById("config-preview-title").textContent = t("dialog.preview.titleForTool", {
+    tool: translateToolName(toolId),
+  });
+  const bodyEl = document.getElementById("config-preview-body");
+  if (!bodyEl) return;
+  const files = previewData?.files || [];
+  bodyEl.innerHTML = files
+    .map(
+      (f, idx) => `
+      <div class="config-preview-file">
+        <div class="config-preview-file-head">
+          <code>${esc(f.path)}</code>
+          ${
+            f.exists && f.content
+              ? `<button type="button" class="btn sm ghost" data-copy-preview-index="${idx}">${esc(
+                  t("actions.copy")
+                )}</button>`
+              : ""
+          }
+        </div>
+        <pre class="log-pre" data-preview-content-index="${idx}">${esc(
+          f.exists ? f.content : t("dialog.preview.fileMissing")
+        )}</pre>
+      </div>`
+    )
+    .join("");
+}
+
 function rerenderLocalizedViews() {
   closeActiveSelectMenu(false);
   updateSectionHeader(activeSection);
   updateServiceBadge();
+  renderOnboardingToggleUI();
   renderHome(cachedOverview);
   renderPlans();
   renderPrimaryTools(cachedPrimaryTools);
@@ -1780,16 +2319,14 @@ function rerenderLocalizedViews() {
       ? t("dialog.secret.titleForPlan", { name: activeSecretDialogPlanName })
       : t("dialog.secret.title");
   }
-  const switchDialog = document.getElementById("switch-dialog");
-  if (switchDialog?.open && activeSwitchDialogTool) {
-    document.getElementById("switch-dialog-title").textContent = t("dialog.switch.titleForTool", {
-      tool: activeSwitchDialogTool,
-    });
-  }
   const logDialog = document.getElementById("log-dialog");
-  if (logDialog?.open && activeLogDialogRunId) {
-    document.getElementById("log-dialog-title").textContent = t("dialog.log.titleForRun", {
-      runId: activeLogDialogRunId,
+  if (logDialog?.open && activeLogDialogData) {
+    renderLogDialog(activeLogDialogData);
+  }
+  const previewDialog = document.getElementById("config-preview-dialog");
+  if (previewDialog?.open && activePreviewToolId) {
+    document.getElementById("config-preview-title").textContent = t("dialog.preview.titleForTool", {
+      tool: translateToolName(activePreviewToolId),
     });
   }
   const confirmDialog = document.getElementById("confirm-dialog");
@@ -1814,8 +2351,11 @@ document.addEventListener("click", async (e) => {
   }
 
   if (e.target.closest("#btn-dismiss-onboarding")) {
-    onboardingDismissed = true;
+    onboardingPref = "hidden";
+    saveOnboardingPref(onboardingPref);
     document.getElementById("onboarding-card").hidden = true;
+    renderOnboardingToggleUI();
+    showToast(t("toast.onboardingHidden"), "info", 6000);
     return;
   }
 
@@ -1835,16 +2375,26 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  const copyPreviewIdx = e.target.closest("[data-copy-preview-index]")?.getAttribute("data-copy-preview-index");
+  if (copyPreviewIdx !== null && copyPreviewIdx !== undefined) {
+    const pre = document.querySelector(`[data-preview-content-index="${copyPreviewIdx}"]`);
+    if (pre) {
+      try {
+        await copyTextToClipboard(pre.textContent || "");
+        showToast(t("toast.copied"));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "err");
+      }
+    }
+    return;
+  }
+
   const runId = e.target.closest("[data-view-log]")?.getAttribute("data-view-log");
   if (runId) {
     try {
       const data = await api(`/api/runs/${encodeURIComponent(runId)}/log`);
-      activeLogDialogRunId = runId;
-      document.getElementById("log-dialog-title").textContent = t("dialog.log.titleForRun", {
-        runId,
-      });
-      document.getElementById("log-dialog-meta").textContent = data.logPath;
-      document.getElementById("log-dialog-content").textContent = data.content;
+      activeLogDialogData = data;
+      renderLogDialog(data);
       document.getElementById("log-dialog").showModal();
     } catch (err) {
       showToast(err.message, "err");
@@ -2071,7 +2621,11 @@ document.getElementById("secret-form").addEventListener("submit", async (e) => {
       });
       document.getElementById("secret-dialog").close();
       showToast(t("toast.secretStored"));
-      await Promise.all([loadHome(false), cachedPlansLoaded ? loadPlans(false) : Promise.resolve()]);
+      await Promise.all([
+        loadHome(false),
+        cachedPlansLoaded ? loadPlans(false) : Promise.resolve(),
+        activeSection === "cli" ? loadCliTools() : Promise.resolve(),
+      ]);
     } catch (err) {
       setDialogError("secret-dialog", err.message);
     }
@@ -2091,6 +2645,9 @@ document.getElementById("btn-open-plan-modal").addEventListener("click", () => {
   activePlanDialogEditId = null;
   activePlanPresetExtra = null;
   planJsonMode = false;
+  fetchedRemoteModels = [];
+  document.getElementById("remote-models-picker").hidden = true;
+  document.getElementById("remote-models-search").value = "";
   document.getElementById("plan-preset-section").hidden = false;
   document.getElementById("plan-advanced-details").open = false;
   document.getElementById("model-rows-container").hidden = false;
@@ -2162,6 +2719,91 @@ document.getElementById("model-rows-container").addEventListener("click", (e) =>
 
 document.getElementById("btn-toggle-models-json").addEventListener("click", () => {
   setPlanJsonMode(!planJsonMode);
+});
+
+// Plan Dialog: Fetch Remote Models from /v1/models
+document.getElementById("btn-fetch-models").addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const form = document.getElementById("plan-form");
+  const epOpenAi = String(form.elements["endpoint_openai"].value || "").trim();
+  const epAnthropic = String(form.elements["endpoint_anthropic"].value || "").trim();
+  const apiKey = String(form.elements["api_key"].value || "").trim();
+  const protocol = epOpenAi ? "openai" : epAnthropic ? "anthropic" : "openai";
+  const baseUrl = epOpenAi || epAnthropic;
+
+  if (!baseUrl || (!apiKey && !activePlanDialogEditId)) {
+    setDialogError("plan-dialog", t("error.fetchNeedCreds"));
+    if (!baseUrl) document.getElementById("plan-advanced-details").open = true;
+    return;
+  }
+
+  setDialogError("plan-dialog", "");
+  const originalLabel = btn.textContent;
+  btn.textContent = t("dialog.plan.fetchingModels");
+  await withBusyButton(btn, async () => {
+    try {
+      const payload = { protocol, baseUrl };
+      if (apiKey) payload.apiKey = apiKey;
+      if (activePlanDialogEditId) payload.subscriptionId = activePlanDialogEditId;
+      const res = await api("/api/providers/fetch-models", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      fetchedRemoteModels = Array.isArray(res.models) ? res.models : [];
+      const picker = document.getElementById("remote-models-picker");
+      const hint = document.getElementById("remote-models-hint");
+      if (fetchedRemoteModels.length === 0) {
+        picker.hidden = true;
+        showToast(t("dialog.plan.fetchEmpty"), "info");
+      } else {
+        hint.textContent = t("dialog.plan.fetchPickerHint", {
+          count: fetchedRemoteModels.length,
+          ms: res.latencyMs,
+        });
+        document.getElementById("remote-models-search").value = "";
+        renderRemoteModelsPicker("");
+        picker.hidden = false;
+      }
+    } catch (err) {
+      setDialogError("plan-dialog", err instanceof Error ? err.message : String(err));
+    } finally {
+      btn.textContent = originalLabel;
+    }
+  });
+});
+
+document.getElementById("remote-models-search").addEventListener("input", (e) => {
+  renderRemoteModelsPicker(e.target.value);
+});
+
+document.getElementById("remote-models-list").addEventListener("click", (e) => {
+  const modelId = e.target.closest("[data-pick-remote-model]")?.getAttribute("data-pick-remote-model");
+  if (!modelId) return;
+  if (planJsonMode) {
+    setPlanJsonMode(false);
+  }
+  planEditorModels = readModelRowsFromDom();
+  if (planEditorModels.some((m) => m.id === modelId)) {
+    showToast(t("toast.modelExists", { id: modelId }), "info");
+    return;
+  }
+  const form = document.getElementById("plan-form");
+  const defaultProto = form.elements["endpoint_openai"].value.trim() ? "openai" : "anthropic";
+  // Replace empty starter row if present
+  if (planEditorModels.length === 1 && !planEditorModels[0].id) {
+    planEditorModels[0].id = modelId;
+    planEditorModels[0].preferred_protocol = defaultProto;
+  } else {
+    planEditorModels.push({
+      id: modelId,
+      alias: "",
+      capabilities: ["text", "coding"],
+      preferred_protocol: defaultProto,
+      context_window: 128000,
+    });
+  }
+  renderModelRows();
+  showToast(t("toast.modelAdded", { id: modelId }));
 });
 
 // Plan Dialog: Submit
@@ -2275,6 +2917,39 @@ document.getElementById("plan-form").addEventListener("submit", async (e) => {
 
 // Plans List Actions
 document.getElementById("plans-list").addEventListener("click", async (e) => {
+  const testBtn = e.target.closest("[data-test-plan]");
+  const testId = testBtn?.getAttribute("data-test-plan");
+  if (testId) {
+    const origText = testBtn.textContent;
+    testBtn.textContent = t("plans.testingBtn");
+    await withBusyButton(testBtn, async () => {
+      try {
+        const res = await api(`/api/subscriptions/${encodeURIComponent(testId)}/test`, {
+          method: "POST",
+        });
+        providerTestResults.set(testId, res);
+        renderPlans();
+        if (res.ok) {
+          showToast(
+            typeof res.modelCount === "number" && res.modelCount > 0
+              ? t("plans.testOkWithModels", { ms: res.latencyMs, count: res.modelCount })
+              : t("plans.testOk", { ms: res.latencyMs })
+          );
+        } else {
+          showToast(t("plans.testFail", { error: res.error || "Failed" }), "err");
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        providerTestResults.set(testId, { ok: false, error: msg });
+        renderPlans();
+        showToast(t("plans.testFail", { error: msg }), "err");
+      } finally {
+        if (testBtn.isConnected) testBtn.textContent = origText;
+      }
+    });
+    return;
+  }
+
   const toggleBtn = e.target.closest("[data-toggle-plan]");
   const toggleId = toggleBtn?.getAttribute("data-toggle-plan");
   if (toggleId) {
@@ -2323,6 +2998,9 @@ document.getElementById("plans-list").addEventListener("click", async (e) => {
     activePlanDialogEditId = plan.id;
     activePlanPresetExtra = null;
     planJsonMode = false;
+    fetchedRemoteModels = [];
+    document.getElementById("remote-models-picker").hidden = true;
+    document.getElementById("remote-models-search").value = "";
     planEditorModels = (plan.models || []).map((m) => ({
       ...m,
       capabilities: [...(m.capabilities || [])],
@@ -2431,77 +3109,39 @@ document.getElementById("primary-tools-grid").addEventListener("click", async (e
   }
 });
 
-// CLI Tools & Terminal Switch Modal
-function populateSwitchModels(subId, preferredModelId = null) {
-  const form = document.getElementById("switch-form");
-  const submitBtn = form.querySelector('button[type="submit"]');
-  const modelSelect = document.getElementById("switch-model-select");
-  if (!subId) {
-    modelSelect.innerHTML = "";
-    if (submitBtn) submitBtn.disabled = true;
-    return;
-  }
-  const plan = cachedPlans.find((p) => p.id === subId);
-  const models = (plan?.models || []).filter(
-    (m) => m.capabilities.includes("coding") || m.capabilities.includes("text")
-  );
-  modelSelect.innerHTML = models
-    .map(
-      (m) =>
-        `<option value="${esc(m.id)}">${esc(m.id)}${m.alias ? ` (${esc(m.alias)})` : ""}</option>`
-    )
-    .join("");
-  if (preferredModelId && models.some((m) => m.id === preferredModelId)) {
-    modelSelect.value = preferredModelId;
-  }
-  if (models.length === 0) {
-    setDialogError("switch-dialog", t("dialog.switch.noCompatibleModels"));
-    if (submitBtn) submitBtn.disabled = true;
-  } else {
-    setDialogError("switch-dialog", "");
-    if (submitBtn) submitBtn.disabled = false;
-  }
-  syncCustomSelect(modelSelect);
-}
-
-document.getElementById("switch-sub-select").addEventListener("change", (e) => {
-  populateSwitchModels(e.target.value);
+// Local Tools (cc-switch style tabs, mode toggle, config preview, one-click activate & restore)
+document.getElementById("cli-tool-tabs").addEventListener("click", (e) => {
+  const tabId = e.target.closest("[data-cli-tool-tab]")?.getAttribute("data-cli-tool-tab");
+  if (!tabId || tabId === activeCliToolId) return;
+  activeCliToolId = tabId;
+  const activeProfile = cachedToolsData?.staticProfiles?.[tabId];
+  selectedCliSwitchMode = activeProfile?.mode === "direct" ? "direct" : "gateway";
+  renderCliTools(cachedToolsData);
 });
 
-document.getElementById("cli-tools-list").addEventListener("click", async (e) => {
-  const switchTool = e.target.closest("[data-open-switch]")?.getAttribute("data-open-switch");
-  if (switchTool) {
-    const form = document.getElementById("switch-form");
-    const submitBtn = form.querySelector('button[type="submit"]');
-    form.reset();
-    form.elements["toolId"].value = switchTool;
-    const enabledPlans = cachedPlans.filter((p) => p.enabled);
-    const subSelect = document.getElementById("switch-sub-select");
-    subSelect.innerHTML = enabledPlans
-      .map((p) => `<option value="${esc(p.id)}">${esc(p.display_name)}</option>`)
-      .join("");
-
-    const active = cachedToolsData?.staticProfiles?.[switchTool];
-    if (enabledPlans.length === 0) {
-      populateSwitchModels(null);
-      setDialogError("switch-dialog", t("dialog.switch.noEnabledPlans"));
-      if (submitBtn) submitBtn.disabled = true;
-    } else {
-      const initialSubId =
-        active && enabledPlans.some((p) => p.id === active.subscriptionId)
-          ? active.subscriptionId
-          : enabledPlans[0].id;
-      subSelect.value = initialSubId;
-      populateSwitchModels(initialSubId, active?.modelId || null);
-      form.elements["mode"].value = active?.mode === "direct" ? "direct" : "gateway";
+document.getElementById("cli-tool-header").addEventListener("click", async (e) => {
+  const modeBtn = e.target.closest("[data-cli-switch-mode]");
+  if (modeBtn) {
+    const nextMode = modeBtn.getAttribute("data-cli-switch-mode");
+    if (nextMode === "gateway" || nextMode === "direct") {
+      selectedCliSwitchMode = nextMode;
+      renderCliTools(cachedToolsData);
     }
+    return;
+  }
 
-    activeSwitchDialogTool = switchTool;
-    document.getElementById("switch-dialog-title").textContent = t("dialog.switch.titleForTool", {
-      tool: switchTool,
+  const previewBtn = e.target.closest("[data-preview-tool]");
+  const previewTool = previewBtn?.getAttribute("data-preview-tool");
+  if (previewTool) {
+    await withBusyButton(previewBtn, async () => {
+      try {
+        const preview = await api(`/api/tools/${encodeURIComponent(previewTool)}/config-preview`);
+        renderConfigPreviewDialog(previewTool, preview);
+        document.getElementById("config-preview-dialog").showModal();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "err");
+      }
     });
-    syncAllCustomSelects(form);
-    document.getElementById("switch-dialog").showModal();
     return;
   }
 
@@ -2513,42 +3153,110 @@ document.getElementById("cli-tools-list").addEventListener("click", async (e) =>
         await api(`/api/tools/${encodeURIComponent(restoreTool)}/static-profile`, {
           method: "DELETE",
         });
-        showToast(t("toast.profileRestored", { tool: restoreTool }));
+        showToast(t("toast.profileRestored", { tool: translateToolName(restoreTool) }));
         await loadCliTools();
       } catch (err) {
-        showToast(err.message, "err");
+        showToast(err instanceof Error ? err.message : String(err), "err");
       }
     });
   }
 });
 
-document.getElementById("switch-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const submitBtn = e.target.querySelector('button[type="submit"]');
-  const fd = new FormData(e.target);
-  const toolId = String(fd.get("toolId"));
-  setDialogError("switch-dialog", "");
-  await withBusyButton(submitBtn, async () => {
+document.getElementById("cli-providers-grid").addEventListener("change", (e) => {
+  const sel = e.target.closest("[data-cli-model-select]");
+  if (!sel) return;
+  const planId = sel.getAttribute("data-cli-model-select");
+  const card = sel.closest("[data-cli-provider-card]");
+  const actBtn = card?.querySelector("[data-activate-cli-provider]");
+  const activeProfile = cachedToolsData?.staticProfiles?.[activeCliToolId];
+  if (actBtn && activeProfile?.subscriptionId === planId) {
+    const exactMatch =
+      activeProfile.modelId === sel.value && activeProfile.mode === selectedCliSwitchMode;
+    actBtn.textContent = exactMatch
+      ? t("cli.providerCard.activeBtn")
+      : t("cli.providerCard.reapplyBtn");
+    actBtn.className = `btn sm ${exactMatch ? "secondary" : "primary"}`;
+  }
+});
+
+document.getElementById("cli-providers-grid").addEventListener("click", async (e) => {
+  const actBtn = e.target.closest("[data-activate-cli-provider]");
+  if (!actBtn) return;
+  const planId = actBtn.getAttribute("data-activate-cli-provider");
+  const toolId = actBtn.getAttribute("data-activate-tool") || activeCliToolId;
+  const card = actBtn.closest("[data-cli-provider-card]");
+  const modelSelect = card?.querySelector("[data-cli-model-select]");
+  const modelId = modelSelect?.value;
+  if (!planId || !modelId) return;
+
+  const plan = cachedPlans.find((p) => p.id === planId);
+  await withBusyButton(actBtn, async () => {
     try {
       const res = await api(`/api/tools/${encodeURIComponent(toolId)}/static-profile`, {
         method: "POST",
         body: JSON.stringify({
-          subscriptionId: String(fd.get("subscriptionId")),
-          modelId: String(fd.get("modelId")),
-          mode: String(fd.get("mode")),
+          subscriptionId: planId,
+          modelId,
+          mode: selectedCliSwitchMode,
         }),
       });
-      document.getElementById("switch-dialog").close();
       showToast(
         res.warning
-          ? t("toast.profileAppliedWarning", { tool: toolId, warning: res.warning })
-          : t("toast.profileApplied", { tool: toolId })
+          ? t("toast.profileAppliedWarning", {
+              tool: translateToolName(toolId),
+              provider: plan?.display_name || planId,
+              warning: res.warning,
+            })
+          : t("toast.profileApplied", {
+              tool: translateToolName(toolId),
+              provider: plan?.display_name || planId,
+              model: modelId,
+            })
       );
       await loadCliTools();
     } catch (err) {
-      setDialogError("switch-dialog", err.message);
+      showToast(err instanceof Error ? err.message : String(err), "err");
     }
   });
+});
+
+// Copy Log button
+document.getElementById("btn-copy-log")?.addEventListener("click", async () => {
+  const content = document.getElementById("log-dialog-content")?.textContent || "";
+  try {
+    await copyTextToClipboard(content);
+    showToast(t("toast.copied"));
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : String(err), "err");
+  }
+});
+
+// Settings: Quick Start Guide toggle
+document.getElementById("btn-toggle-onboarding")?.addEventListener("click", () => {
+  if (onboardingPref === "hidden") {
+    onboardingPref = "shown";
+    saveOnboardingPref(onboardingPref);
+    renderOnboardingToggleUI();
+    renderOnboarding(cachedOverview);
+    showToast(t("toast.onboardingShown"));
+  } else {
+    onboardingPref = "hidden";
+    saveOnboardingPref(onboardingPref);
+    renderOnboardingToggleUI();
+    renderOnboarding(cachedOverview);
+    showToast(t("toast.onboardingHidden"), "info", 6000);
+  }
+});
+
+// Update Dialog: Open GitHub Release page
+document.getElementById("btn-open-update-release")?.addEventListener("click", async () => {
+  if (!pendingUpdateReleaseUrl) return;
+  try {
+    await openExternalUrl(pendingUpdateReleaseUrl);
+    document.getElementById("update-dialog").close();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : String(err), "err");
+  }
 });
 
 // Activity tabs
@@ -2564,21 +3272,14 @@ document.getElementById("routing-form").addEventListener("submit", (e) => {
   void withBusyButton(submitBtn, () => evaluateRouting());
 });
 
-// Settings: Unified Check Update
+// Settings: Unified Check Update (Native signed updater + GitHub Releases graceful fallback)
 document.getElementById("btn-check-update").addEventListener("click", async (e) => {
-  const box = document.getElementById("update-check-box");
   await withBusyButton(e.currentTarget, async () => {
     try {
-      showToast(t("toast.checkingUpdate"));
+      showToast(t("toast.checkingUpdate"), "info", 2500);
       if (IS_TAURI) {
         try {
           const nativeRes = await tauriInvoke("check_desktop_update");
-          if (nativeRes.notes) {
-            box.textContent = nativeRes.notes;
-            box.hidden = false;
-          } else {
-            box.hidden = true;
-          }
           if (nativeRes.updateAvailable) {
             showToast(t("toast.updateInstalled", { version: nativeRes.version }));
           } else {
@@ -2586,22 +3287,27 @@ document.getElementById("btn-check-update").addEventListener("click", async (e) 
           }
           return;
         } catch (nativeErr) {
-          // Fall back to release API check if native updater signing pubkey is not configured
+          // Fall back cleanly to GitHub Releases API when native signed updater isn't configured or latest.json isn't published yet
           const msg = String(nativeErr || "");
-          if (!/not configured|pubkey/i.test(msg)) {
+          if (!/UPDATER_UNSIGNED|not configured|pubkey|valid release JSON|404/i.test(msg)) {
             throw new Error(msg);
           }
         }
       }
 
       const res = await api("/api/update-check");
-      box.hidden = true;
       if (res.updateAvailable) {
         showToast(t("toast.updateAvailable", { version: res.latestVersion }));
-        if (res.releaseUrl) {
-          box.textContent = res.releaseUrl;
-          box.hidden = false;
-        }
+        pendingUpdateReleaseUrl = res.releaseUrl || null;
+        document.getElementById("update-dialog-version").textContent = t("dialog.update.versionLine", {
+          current: res.currentVersion,
+          latest: res.latestVersion,
+        });
+        document.getElementById("update-dialog-notes").textContent =
+          res.releaseNotes || t("dialog.update.noNotes");
+        const openBtn = document.getElementById("btn-open-update-release");
+        if (openBtn) openBtn.hidden = !pendingUpdateReleaseUrl;
+        document.getElementById("update-dialog").showModal();
       } else if (res.error) {
         showToast(t("toast.updateNote", { error: res.error }), "err");
       } else {
@@ -2613,14 +3319,28 @@ document.getElementById("btn-check-update").addEventListener("click", async (e) 
   });
 });
 
-// Native macOS integration rows in Settings (launch at login & open data folder)
+// Native macOS integration rows in Settings & Desktop Sidebar "Open in Browser" button
 async function initDesktopPanel() {
   if (!IS_TAURI) return;
+  const desktopFooter = document.getElementById("sidebar-desktop-footer");
   const autostartRow = document.getElementById("settings-row-autostart");
   const dataDirRow = document.getElementById("settings-row-data-dir");
   const autoBtn = document.getElementById("btn-toggle-autostart");
+  if (desktopFooter) desktopFooter.hidden = false;
   if (autostartRow) autostartRow.hidden = false;
   if (dataDirRow) dataDirRow.hidden = false;
+
+  document.getElementById("btn-open-in-browser")?.addEventListener("click", async () => {
+    const url =
+      cachedSystemData?.baseUrl ||
+      cachedOverview?.daemon?.baseUrl ||
+      "http://127.0.0.1:4318";
+    try {
+      await openExternalUrl(url);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "err");
+    }
+  });
 
   let autostartEnabled = false;
   async function refreshDesktopStatus() {
@@ -2666,6 +3386,7 @@ async function bootApp() {
   initI18n();
   syncAllCustomSelects();
   updateSectionHeader(activeSection);
+  renderOnboardingToggleUI();
   void syncTrayLocale(getLocale());
   void initDesktopPanel();
   for (let attempt = 0; attempt < 20; attempt += 1) {
