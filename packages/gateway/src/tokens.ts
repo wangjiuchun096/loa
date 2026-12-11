@@ -105,3 +105,58 @@ export class EphemeralTokenRegistry {
     return this.grants.size;
   }
 }
+
+export interface StaticRouteBinding {
+  toolId: string;
+  token: string;
+  subscriptionId: string;
+  modelId: string;
+  allowedProtocol: WireProtocol;
+  upstreamProtocol: WireProtocol;
+  upstreamBaseUrl: string;
+  secretRef: string;
+  fallbackTargets: UpstreamRouteTarget[];
+}
+
+export class StaticRouteRegistry {
+  private readonly bindings = new Map<string, StaticRouteBinding>();
+
+  set(binding: StaticRouteBinding): void {
+    this.bindings.set(binding.toolId, {
+      ...binding,
+      upstreamBaseUrl: binding.upstreamBaseUrl.replace(/\/+$/, ""),
+      fallbackTargets: binding.fallbackTargets.map((t) => ({
+        ...t,
+        upstreamBaseUrl: t.upstreamBaseUrl.replace(/\/+$/, ""),
+      })),
+    });
+  }
+
+  delete(toolId: string): boolean {
+    return this.bindings.delete(toolId);
+  }
+
+  clear(): void {
+    this.bindings.clear();
+  }
+
+  lookup(toolId: string, token: string): StaticRouteBinding | undefined {
+    const binding = this.bindings.get(toolId);
+    if (!binding) return undefined;
+    // Constant-time comparison for static route token
+    const a = Buffer.from(binding.token, "utf8");
+    const b = Buffer.from(token, "utf8");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return undefined;
+    }
+    return binding;
+  }
+
+  list(): StaticRouteBinding[] {
+    return Array.from(this.bindings.values());
+  }
+
+  get count(): number {
+    return this.bindings.size;
+  }
+}

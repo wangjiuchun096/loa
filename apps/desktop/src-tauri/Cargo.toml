@@ -1,0 +1,22 @@
+[package]
+name = "loa-desktop"
+version = "0.2.0"
+description = "LOA (Leader of AI) — macOS Local AI Asset Control Plane"
+authors = ["LOA"]
+edition = "2021"
+
+[lib]
+name = "loa_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-shell = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

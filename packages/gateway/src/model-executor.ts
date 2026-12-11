@@ -18,7 +18,7 @@ import { extractUsageFromJsonObject } from "./usage-parser.js";
 export interface InvokeModelInput {
   subscription: string;
   model?: string;
-  taskType: "text" | "image_gen";
+  taskType: "text" | "image_gen" | "web_search";
   capability?: Capability;
   prompt: string;
   systemPrompt?: string;
@@ -49,7 +49,7 @@ export interface InvokeModelResult {
   runId: string;
   subscription: string;
   model: string;
-  taskType: "text" | "image_gen";
+  taskType: "text" | "image_gen" | "web_search";
   protocol: string;
   latencyMs: number;
   usage: {
@@ -60,6 +60,7 @@ export interface InvokeModelResult {
   };
   text?: string;
   savedFiles?: SavedArtifact[];
+  searchResults?: unknown[];
   routing?: RoutingSummary;
 }
 
@@ -171,7 +172,12 @@ export async function invokeModelDirect(
 
   if (useAuto) {
     const capability: Capability =
-      input.capability ?? (input.taskType === "image_gen" ? "image_gen" : "text");
+      input.capability ??
+      (input.taskType === "image_gen"
+        ? "image_gen"
+        : input.taskType === "web_search"
+          ? "web_search"
+          : "text");
     const decision = await selectOptimalRoute(deps.config, deps.secretResolver, deps.ledger, {
       capability,
       subscription: input.subscription,
@@ -228,16 +234,27 @@ export async function invokeModelDirect(
               timeoutMs,
               deps
             )
-          : await executeTextGeneration(
-              runId,
-              startedAt,
-              effectiveInput,
-              candidate.sub,
-              candidate.model,
-              apiKey,
-              timeoutMs,
-              deps
-            );
+          : input.taskType === "web_search"
+            ? await executeWebSearch(
+                runId,
+                startedAt,
+                effectiveInput,
+                candidate.sub,
+                candidate.model,
+                apiKey,
+                timeoutMs,
+                deps
+              )
+            : await executeTextGeneration(
+                runId,
+                startedAt,
+                effectiveInput,
+                candidate.sub,
+                candidate.model,
+                apiKey,
+                timeoutMs,
+                deps
+              );
 
       if (useAuto || failovers > 0) {
         result.routing = {
@@ -542,6 +559,132 @@ async function executeImageGeneration(
       latencyMs,
       usage: { ...usage, generatedImages },
       savedFiles,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await deps.ledger.append({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      runId,
+      kind: "model_direct",
+      subscriptionId: input.subscription,
+      modelId: model.id,
+      protocol,
+      status: "error",
+      latencyMs: Date.now() - startedAt,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      generatedImages: 0,
+      errorMessage: msg,
+    });
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function executeWebSearch(
+  runId: string,
+  startedAt: number,
+  input: InvokeModelInput,
+  sub: SubscriptionConfig,
+  model: ModelConfig,
+  apiKey: string,
+  timeoutMs: number,
+  deps: DirectModelDeps
+): Promise<InvokeModelResult> {
+  const endpoint =
+    sub.endpoints.web_search ??
+    (sub.endpoints.openai ? `${sub.endpoints.openai.replace(/\/+$/, "")}/responses` : undefined);
+  if (!endpoint) {
+    throw new Error(`Subscription "${input.subscription}" has no web_search or openai endpoint configured.`);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const protocol = "web_search";
+
+  try {
+    const isCustomSearchEndpoint = Boolean(sub.endpoints.web_search);
+    const payload = isCustomSearchEndpoint
+      ? { query: input.prompt, model: model.id }
+      : {
+          model: model.id,
+          input: input.prompt,
+          tools: [{ type: "web_search" }],
+        };
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      throw new Error(`Web search HTTP ${res.status}: ${rawText.slice(0, 600)}`);
+    }
+
+    const json = JSON.parse(rawText) as Record<string, unknown>;
+    const usage = extractUsageFromJsonObject(json);
+    const latencyMs = Date.now() - startedAt;
+
+    let text = "";
+    if (typeof json["output_text"] === "string") {
+      text = json["output_text"];
+    } else if (Array.isArray(json["output"])) {
+      const parts: string[] = [];
+      for (const item of json["output"] as Array<Record<string, unknown>>) {
+        if (Array.isArray(item["content"])) {
+          for (const c of item["content"] as Array<Record<string, unknown>>) {
+            if (typeof c["text"] === "string") parts.push(c["text"]);
+          }
+        }
+      }
+      text = parts.join("\n").trim();
+    } else if (typeof json["answer"] === "string") {
+      text = json["answer"];
+    } else {
+      text = extractOpenAiText(json) || rawText.slice(0, 4000);
+    }
+
+    const searchResults = Array.isArray(json["results"])
+      ? (json["results"] as unknown[])
+      : Array.isArray(json["data"])
+        ? (json["data"] as unknown[])
+        : undefined;
+
+    await deps.ledger.append({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      runId,
+      kind: "model_direct",
+      subscriptionId: input.subscription,
+      modelId: model.id,
+      protocol,
+      status: "ok",
+      latencyMs,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      totalTokens: usage.totalTokens,
+      generatedImages: 0,
+    });
+
+    return {
+      runId,
+      subscription: input.subscription,
+      model: model.id,
+      taskType: "web_search",
+      protocol,
+      latencyMs,
+      usage: { ...usage, generatedImages: 0 },
+      text,
+      ...(searchResults ? { searchResults } : {}),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

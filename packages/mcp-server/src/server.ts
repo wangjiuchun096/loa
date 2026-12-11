@@ -1,9 +1,12 @@
+import type http from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import {
   CapabilitySchema,
   DefaultSecretResolver,
+  LOA_VERSION,
   PermissionModeSchema,
   UsageLedger,
   getQuotaSummaries,
@@ -60,7 +63,7 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
 
   const server = new McpServer({
     name: "loa",
-    version: "0.1.5",
+    version: LOA_VERSION,
   });
 
   const getFreshConfig = async (): Promise<LoaConfig> => {
@@ -220,7 +223,7 @@ export function createLoaMcpRuntime(options: LoaMcpServerOptions = {}): LoaMcpRu
           .min(1)
           .optional()
           .describe('Model ID or alias under the subscription, or omit/"auto" when subscription is "auto"'),
-        task_type: z.enum(["text", "image_gen"]).describe("Direct invocation modality"),
+        task_type: z.enum(["text", "image_gen", "web_search"]).describe("Direct invocation modality"),
         prompt: z.string().min(1).describe("Prompt text"),
         system_prompt: z.string().optional().describe("Optional system prompt for text tasks"),
         cwd: z
@@ -374,4 +377,42 @@ export async function startStdioMcpServer(options: LoaMcpServerOptions = {}): Pr
 
   process.once("SIGINT", () => void shutdown());
   process.once("SIGTERM", () => void shutdown());
+}
+
+/**
+ * Create a Node.js HTTP request handler implementing the MCP Streamable HTTP transport (`/mcp`),
+ * sharing the daemon's gateway, ledger, secret resolver, and tool registry across concurrent primary tools.
+ */
+export function createStreamableHttpMcpHandler(
+  options: LoaMcpServerOptions = {}
+): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
+  const sharedSecretResolver = options.secretResolver ?? new DefaultSecretResolver();
+  const sharedLedger = options.ledger ?? new UsageLedger();
+  const sharedToolRegistry = options.toolRegistry ?? new ToolRegistry();
+  const sharedGateway =
+    options.gateway ??
+    new LocalGatewayServer({ secretResolver: sharedSecretResolver, ledger: sharedLedger });
+
+  return async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    const runtime = createLoaMcpRuntime({
+      configPath: options.configPath,
+      secretResolver: sharedSecretResolver,
+      ledger: sharedLedger,
+      toolRegistry: sharedToolRegistry,
+      gateway: sharedGateway,
+    });
+
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+
+    res.on("close", () => {
+      void transport.close().catch(() => undefined);
+      void runtime.server.close().catch(() => undefined);
+    });
+
+    await runtime.server.connect(transport);
+    await transport.handleRequest(req, res);
+  };
 }

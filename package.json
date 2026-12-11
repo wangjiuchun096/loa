@@ -1,19 +1,28 @@
 {
   "name": "loa-monorepo",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.23.0",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "build": "./node_modules/.bin/tsc -b && chmod +x packages/cli/dist/bin.js",
     "typecheck": "./node_modules/.bin/tsc -b --noEmit",
     "test": "./node_modules/.bin/vitest run",
-    "clean": "rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo"
+    "sidecar:build": "node scripts/build-sidecar.mjs",
+    "desktop:dev": "node scripts/build-sidecar.mjs && pnpm --dir apps/desktop run tauri:dev",
+    "desktop:build": "node scripts/build-sidecar.mjs && pnpm --dir apps/desktop run tauri:build",
+    "bundle": "node scripts/bundle.mjs",
+    "release:pack": "node scripts/bundle.mjs --pack",
+    "version:bump": "node scripts/release.mjs bump",
+    "clean": "rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo dist-release release build-sea apps/desktop/src-tauri/binaries"
   },
   "devDependencies": {
     "@types/node": "^22.15.3",
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6",
     "typescript": "^5.8.3",
     "vitest": "^3.1.2"
   }

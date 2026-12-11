@@ -12,7 +12,7 @@ export type Capability = z.infer<typeof CapabilitySchema>;
 export const WireProtocolSchema = z.enum(["openai", "anthropic"]);
 export type WireProtocol = z.infer<typeof WireProtocolSchema>;
 
-export const ModelProtocolSchema = z.enum(["openai", "anthropic", "volc_image"]);
+export const ModelProtocolSchema = z.enum(["openai", "anthropic", "volc_image", "web_search"]);
 export type ModelProtocol = z.infer<typeof ModelProtocolSchema>;
 
 export const PermissionModeSchema = z.enum([
@@ -61,10 +61,11 @@ export const SubscriptionConfigSchema = z.object({
       openai: z.string().url().optional(),
       anthropic: z.string().url().optional(),
       image_gen: z.string().url().optional(),
+      web_search: z.string().url().optional(),
     })
     .refine(
-      (e) => Boolean(e.openai || e.anthropic || e.image_gen),
-      "Subscription must define at least one endpoint (openai, anthropic, or image_gen)"
+      (e) => Boolean(e.openai || e.anthropic || e.image_gen || e.web_search),
+      "Subscription must define at least one endpoint (openai, anthropic, image_gen, or web_search)"
     ),
   quota: QuotaConfigSchema.default({ source: "local_ledger", reset_cycle: "monthly" }),
   models: z.array(ModelConfigSchema).min(1),
@@ -88,16 +89,36 @@ export const DefaultsConfigSchema = z.object({
 });
 export type DefaultsConfig = z.infer<typeof DefaultsConfigSchema>;
 
+export const PrimaryToolTargetSchema = z.enum([
+  "antigravity",
+  "claude-code",
+  "claude-desktop",
+  "cursor",
+]);
+export type PrimaryToolTarget = z.infer<typeof PrimaryToolTargetSchema>;
+
+export const PrimaryToolTransportSchema = z.enum(["stdio", "http"]);
+export type PrimaryToolTransport = z.infer<typeof PrimaryToolTransportSchema>;
+
 export const PrimaryToolConfigSchema = z.object({
-  name: z.enum(["antigravity"]).default("antigravity"),
+  name: PrimaryToolTargetSchema.default("antigravity"),
+  transport: PrimaryToolTransportSchema.default("stdio"),
   mcp_config_path: z.string().default("~/.gemini/config/mcp_config.json"),
   skill_path: z.string().default("~/.gemini/config/skills/loa-assets/SKILL.md"),
 });
 export type PrimaryToolConfig = z.infer<typeof PrimaryToolConfigSchema>;
 
+export const DaemonConfigSchema = z.object({
+  host: z.string().default("127.0.0.1"),
+  port: z.number().int().min(1024).max(65535).default(4318),
+  static_routes_enabled: z.boolean().default(true),
+});
+export type DaemonConfig = z.infer<typeof DaemonConfigSchema>;
+
 export const LoaConfigSchema = z.object({
   version: z.literal(1).default(1),
   defaults: DefaultsConfigSchema.default({}),
+  daemon: DaemonConfigSchema.default({}),
   subscriptions: z.record(z.string().min(1), SubscriptionConfigSchema).default({}),
   tools: z.record(z.string().min(1), ToolConfigSchema).default({
     opencode: {

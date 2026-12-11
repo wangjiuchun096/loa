@@ -286,6 +286,9 @@ function isModelEligibleForCapability(
   if (capability === "image_gen") {
     return Boolean(sub.endpoints.image_gen || sub.endpoints.openai);
   }
+  if (capability === "web_search") {
+    return Boolean(sub.endpoints.web_search || sub.endpoints.openai);
+  }
   return Boolean(sub.endpoints.openai || sub.endpoints.anthropic);
 }
 

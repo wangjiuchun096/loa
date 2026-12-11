@@ -1,0 +1,21 @@
+{
+  "name": "@loa-ai/daemon",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@loa-ai/core": "workspace:*",
+    "@loa-ai/gateway": "workspace:*",
+    "@loa-ai/runner": "workspace:*",
+    "@loa-ai/mcp-server": "workspace:*",
+    "zod": "^3.24.2"
+  }
+}

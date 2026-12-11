@@ -32,6 +32,26 @@ export function getDefaultLedgerPath(): string {
   return path.join(getLoaHomeDir(), "usage.jsonl");
 }
 
+export function getDefaultDbPath(): string {
+  return path.join(getLoaHomeDir(), "loa.db");
+}
+
+export function getDaemonPidPath(): string {
+  return path.join(getLoaHomeDir(), "daemon.pid");
+}
+
+export function getDaemonLogPath(): string {
+  return path.join(getLoaHomeDir(), "daemon.log");
+}
+
+export function getStaticProfilesStatePath(): string {
+  return path.join(getLoaHomeDir(), "static-profiles.json");
+}
+
+export function getBackupsDir(): string {
+  return path.join(getLoaHomeDir(), "backups");
+}
+
 function safeRealpath(p: string): string {
   const resolved = path.resolve(expandHome(p));
   try {

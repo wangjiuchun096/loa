@@ -1,6 +1,12 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { expandHome, type LoaConfig } from "@loa-ai/core";
+import {
+  expandHome,
+  type LoaConfig,
+  type PrimaryToolTarget,
+  type PrimaryToolTransport,
+} from "@loa-ai/core";
 import type { ToolDetectionResult } from "@loa-ai/runner";
 
 export function generateAntigravitySkillMarkdown(
@@ -82,26 +88,63 @@ ${toolRows.length > 0 ? toolRows.join("\n") : "| (none detected) | - | - |"}
 }
 
 export interface SyncPrimaryResult {
+  target: PrimaryToolTarget;
+  transport: PrimaryToolTransport;
   mcpConfigPath: string;
   backupPath?: string;
-  skillPath: string;
+  skillPath?: string;
 }
 
-export async function syncAntigravityPrimary(
+export interface PrimaryMcpEntrySpec {
+  transport?: PrimaryToolTransport;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  timeout?: number;
+  httpUrl?: string;
+  mcpConfigPathOverride?: string;
+  skillPathOverride?: string;
+}
+
+export function getDefaultPrimaryMcpConfigPath(
+  target: PrimaryToolTarget,
+  config?: LoaConfig
+): string {
+  switch (target) {
+    case "antigravity":
+      return path.resolve(
+        expandHome(config?.primary_tool.mcp_config_path ?? "~/.gemini/config/mcp_config.json")
+      );
+    case "claude-code":
+      return path.resolve(expandHome("~/.claude.json"));
+    case "claude-desktop":
+      if (process.platform === "darwin") {
+        return path.join(
+          os.homedir(),
+          "Library",
+          "Application Support",
+          "Claude",
+          "claude_desktop_config.json"
+        );
+      }
+      return path.resolve(expandHome("~/.config/Claude/claude_desktop_config.json"));
+    case "cursor":
+      return path.resolve(expandHome("~/.cursor/mcp.json"));
+  }
+}
+
+export async function syncPrimaryTool(
+  target: PrimaryToolTarget,
   config: LoaConfig,
   detectedTools: ToolDetectionResult[],
-  mcpServerEntry: {
-    command: string;
-    args: string[];
-    env?: Record<string, string>;
-    timeout?: number;
-  }
+  spec: PrimaryMcpEntrySpec
 ): Promise<SyncPrimaryResult> {
-  const mcpConfigPath = path.resolve(expandHome(config.primary_tool.mcp_config_path));
-  const skillPath = path.resolve(expandHome(config.primary_tool.skill_path));
+  const transport: PrimaryToolTransport = spec.transport ?? config.primary_tool.transport ?? "stdio";
+  const mcpConfigPath = spec.mcpConfigPathOverride
+    ? path.resolve(expandHome(spec.mcpConfigPathOverride))
+    : getDefaultPrimaryMcpConfigPath(target, config);
 
   await fs.mkdir(path.dirname(mcpConfigPath), { recursive: true });
-  await fs.mkdir(path.dirname(skillPath), { recursive: true });
 
   let existingObj: Record<string, unknown> = {};
   let backupPath: string | undefined;
@@ -131,15 +174,32 @@ export async function syncAntigravityPrimary(
       ? { ...(existingObj["mcpServers"] as Record<string, unknown>) }
       : {};
 
-  existingServers["loa"] = {
-    command: mcpServerEntry.command,
-    args: mcpServerEntry.args,
-    disabled: false,
-    ...(mcpServerEntry.env && Object.keys(mcpServerEntry.env).length > 0
-      ? { env: mcpServerEntry.env }
-      : {}),
-    ...(mcpServerEntry.timeout !== undefined ? { timeout: mcpServerEntry.timeout } : {}),
-  };
+  if (transport === "http") {
+    const url =
+      spec.httpUrl ?? `http://${config.daemon.host}:${config.daemon.port}/mcp`;
+    existingServers["loa"] =
+      target === "antigravity"
+        ? {
+            serverUrl: url,
+            disabled: false,
+            ...(spec.timeout !== undefined ? { timeout: spec.timeout } : {}),
+          }
+        : {
+            type: "http",
+            url,
+          };
+  } else {
+    if (!spec.command || !spec.args) {
+      throw new Error("stdio MCP sync requires `command` and `args`.");
+    }
+    existingServers["loa"] = {
+      command: spec.command,
+      args: spec.args,
+      ...(target === "antigravity" ? { disabled: false } : {}),
+      ...(spec.env && Object.keys(spec.env).length > 0 ? { env: spec.env } : {}),
+      ...(spec.timeout !== undefined ? { timeout: spec.timeout } : {}),
+    };
+  }
 
   const merged = {
     ...existingObj,
@@ -148,8 +208,34 @@ export async function syncAntigravityPrimary(
 
   await fs.writeFile(mcpConfigPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
 
-  const skillMarkdown = generateAntigravitySkillMarkdown(config, detectedTools);
-  await fs.writeFile(skillPath, skillMarkdown, "utf8");
+  let skillPath: string | undefined;
+  if (target === "antigravity") {
+    skillPath = path.resolve(
+      expandHome(spec.skillPathOverride ?? config.primary_tool.skill_path)
+    );
+    await fs.mkdir(path.dirname(skillPath), { recursive: true });
+    const skillMarkdown = generateAntigravitySkillMarkdown(config, detectedTools);
+    await fs.writeFile(skillPath, skillMarkdown, "utf8");
+  }
 
-  return { mcpConfigPath, backupPath, skillPath };
+  return { target, transport, mcpConfigPath, backupPath, skillPath };
+}
+
+export async function syncAntigravityPrimary(
+  config: LoaConfig,
+  detectedTools: ToolDetectionResult[],
+  mcpServerEntry: {
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    timeout?: number;
+  }
+): Promise<SyncPrimaryResult> {
+  return syncPrimaryTool("antigravity", config, detectedTools, {
+    transport: "stdio",
+    command: mcpServerEntry.command,
+    args: mcpServerEntry.args,
+    env: mcpServerEntry.env,
+    timeout: mcpServerEntry.timeout,
+  });
 }

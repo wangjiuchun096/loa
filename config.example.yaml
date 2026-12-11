@@ -14,6 +14,11 @@ defaults:
     - "~/Projects"
     - "/tmp"
 
+daemon:
+  host: "127.0.0.1"
+  port: 4318
+  static_routes_enabled: true
+
 subscriptions:
   minimax-token-plan:
     display_name: "MiniMax Token Plan"
@@ -81,5 +86,6 @@ tools:
 
 primary_tool:
   name: "antigravity"
+  transport: "stdio" # stdio | http (Streamable HTTP via loa daemon)
   mcp_config_path: "~/.gemini/config/mcp_config.json"
   skill_path: "~/.gemini/config/skills/loa-assets/SKILL.md"

@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>LOA — Local AI Asset Control Plane</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">L</div>
+        <div class="brand-text">
+          <strong>LOA</strong>
+          <span id="sidebar-version">v0.2.0</span>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Control Plane Sections">
+        <button type="button" class="nav-btn" data-section="overview" aria-current="page">
+          <span class="nav-dot"></span>Overview &amp; Quotas
+        </button>
+        <button type="button" class="nav-btn" data-section="subscriptions">
+          <span class="nav-dot"></span>Subscriptions
+        </button>
+        <button type="button" class="nav-btn" data-section="routing">
+          <span class="nav-dot"></span>Routing Lab
+        </button>
+        <button type="button" class="nav-btn" data-section="tools">
+          <span class="nav-dot"></span>Tools &amp; Switch
+        </button>
+        <button type="button" class="nav-btn" data-section="runs">
+          <span class="nav-dot"></span>Runs &amp; Ledger
+        </button>
+        <button type="button" class="nav-btn" data-section="system">
+          <span class="nav-dot"></span>Primary &amp; System
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="daemon-pill">
+          <span class="status-dot ok" id="daemon-dot"></span>
+          <span id="daemon-status-label">Daemon Online</span>
+        </div>
+        <div class="sidebar-meta" id="daemon-meta">127.0.0.1:4318</div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">Overview &amp; Quotas</h1>
+          <p class="subtitle" id="page-subtitle">Real-time subscription quotas, local gateway traffic, and active AI assets.</p>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="btn secondary" id="btn-refresh-all">Refresh</button>
+          <button type="button" class="btn primary" id="btn-refresh-quotas">Live Quota Sync</button>
+        </div>
+      </header>
+
+      <div id="toast-banner" class="toast" role="status" aria-live="polite" hidden></div>
+
+      <!-- SECTION: OVERVIEW -->
+      <section class="view-section" id="view-overview">
+        <div class="kpi-grid" id="overview-kpis"></div>
+
+        <div class="section-header">
+          <h2>Subscription Quota Health</h2>
+          <span class="muted">Official exact API/CLI windows &amp; local SQLite ledger</span>
+        </div>
+        <div class="card-grid" id="overview-quotas"></div>
+
+        <div class="section-header">
+          <h2>Recent Agent Runs</h2>
+          <button type="button" class="btn ghost" data-jump="runs">View all runs</button>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="recent-runs-caption" class="table-wrapper">
+          <table>
+            <caption id="recent-runs-caption" class="sr-only">Recent delegated CLI agent runs</caption>
+            <thead>
+              <tr>
+                <th>Run ID</th>
+                <th>Tool</th>
+                <th>Subscription / Model</th>
+                <th>Status</th>
+                <th>Tokens</th>
+                <th>Duration</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="overview-recent-runs"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION: SUBSCRIPTIONS -->
+      <section class="view-section" id="view-subscriptions" hidden>
+        <div class="section-header">
+          <h2>Configured Subscriptions &amp; Models</h2>
+          <div class="inline-actions">
+            <button type="button" class="btn secondary" id="btn-open-secret-modal">Store Keychain Secret</button>
+            <button type="button" class="btn primary" id="btn-open-sub-modal">+ Add Subscription</button>
+          </div>
+        </div>
+        <div class="card-grid" id="subscriptions-list"></div>
+      </section>
+
+      <!-- SECTION: ROUTING LAB -->
+      <section class="view-section" id="view-routing" hidden>
+        <div class="panel">
+          <h2>Quota-Aware Routing Simulator</h2>
+          <p class="muted">Preview how <code>subscription: "auto"</code> scores candidates and orders automatic failover.</p>
+          <form id="routing-form" class="form-row">
+            <label class="field">
+              <span>Capability</span>
+              <select name="capability">
+                <option value="coding">coding</option>
+                <option value="text">text</option>
+                <option value="image_gen">image_gen</option>
+                <option value="web_search">web_search</option>
+                <option value="video_gen">video_gen</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>CLI Tool (Protocol Fit)</span>
+              <select name="tool">
+                <option value="">(Direct Model / Any)</option>
+                <option value="claude">claude (Anthropic)</option>
+                <option value="opencode">opencode (OpenAI / Anthropic)</option>
+                <option value="kimi">kimi (OpenAI / Anthropic)</option>
+              </select>
+            </label>
+            <label class="field checkbox-field">
+              <input type="checkbox" name="refresh">
+              <span>Bypass quota cache</span>
+            </label>
+            <button type="submit" class="btn primary">Evaluate Route</button>
+          </form>
+        </div>
+        <div id="routing-result" class="stack"></div>
+      </section>
+
+      <!-- SECTION: TOOLS & STATIC SWITCH -->
+      <section class="view-section" id="view-tools" hidden>
+        <div class="section-header">
+          <h2>Local CLI Tools &amp; Static Profile Switcher</h2>
+          <span class="muted">Bind a subscription to interactive CLI configs with automatic backup &amp; restore</span>
+        </div>
+        <div class="card-grid" id="tools-list"></div>
+      </section>
+
+      <!-- SECTION: RUNS & LEDGER -->
+      <section class="view-section" id="view-runs" hidden>
+        <div class="section-header">
+          <h2>Agent Run History (SQLite WAL)</h2>
+          <span class="muted" id="ledger-path-label"></span>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="all-runs-caption" class="table-wrapper">
+          <table>
+            <caption id="all-runs-caption" class="sr-only">Full delegated CLI agent run history</caption>
+            <thead>
+              <tr>
+                <th>Run ID</th>
+                <th>Time</th>
+                <th>Tool</th>
+                <th>Subscription / Model</th>
+                <th>Status</th>
+                <th>Changed Files</th>
+                <th>Tokens</th>
+                <th>Log</th>
+              </tr>
+            </thead>
+            <tbody id="runs-table-body"></tbody>
+          </table>
+        </div>
+
+        <div class="section-header">
+          <h2>Recent Gateway &amp; Direct Usage Records</h2>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="usage-records-caption" class="table-wrapper">
+          <table>
+            <caption id="usage-records-caption" class="sr-only">Recent gateway and direct model usage ledger entries</caption>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Kind</th>
+                <th>Subscription</th>
+                <th>Model</th>
+                <th>Protocol</th>
+                <th>Status</th>
+                <th>Tokens / Imgs</th>
+                <th>Latency</th>
+              </tr>
+            </thead>
+            <tbody id="usage-table-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION: PRIMARY & SYSTEM -->
+      <section class="view-section" id="view-system" hidden>
+        <div class="panel" id="desktop-controls-panel" hidden>
+          <div class="section-header compact">
+            <h2>LOA macOS Desktop Controls</h2>
+            <span class="badge accent">Tauri Native</span>
+          </div>
+          <p class="muted">Manage the bundled <code>loa</code> CLI command, login autostart, and in-app desktop updates.</p>
+          <div class="inline-actions" style="margin-top: 12px;">
+            <button type="button" class="btn primary" id="btn-install-cli">Install <code>loa</code> CLI to PATH</button>
+            <button type="button" class="btn secondary" id="btn-toggle-autostart">Launch at Login: ...</button>
+            <button type="button" class="btn secondary" id="btn-open-loa-home">Open ~/.loa in Finder</button>
+            <button type="button" class="btn secondary" id="btn-desktop-update">Check Desktop Update</button>
+          </div>
+          <div id="desktop-controls-output" class="code-box" hidden></div>
+        </div>
+
+        <div class="panel">
+          <h2>Primary Tool Empowerment (One-Click Sync)</h2>
+          <p class="muted">Register LOA Meta-MCP into your favorite primary IDE/CLI without breaking existing MCP entries (automatic backup created).</p>
+          <form id="sync-primary-form" class="form-row">
+            <label class="field">
+              <span>Primary Tool</span>
+              <select name="target">
+                <option value="antigravity">Antigravity (MCP + Dynamic Skill)</option>
+                <option value="claude-code">Claude Code (~/.claude.json)</option>
+                <option value="cursor">Cursor (~/.cursor/mcp.json)</option>
+                <option value="claude-desktop">Claude Desktop</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>MCP Transport</span>
+              <select name="transport">
+                <option value="stdio">stdio (zero-daemon, auto-managed)</option>
+                <option value="http">Streamable HTTP (shared daemon /mcp)</option>
+              </select>
+            </label>
+            <button type="submit" class="btn primary">Sync Primary Tool</button>
+          </form>
+          <div id="sync-primary-output" class="code-box" hidden></div>
+        </div>
+
+        <div class="panel">
+          <div class="section-header compact">
+            <h2>System, Installation &amp; Updates</h2>
+            <button type="button" class="btn secondary" id="btn-check-update">Check for Updates</button>
+          </div>
+          <div id="system-info-grid" class="kv-grid"></div>
+          <div id="update-check-box" class="code-box" hidden></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- NATIVE MODAL: Keychain Secret -->
+  <dialog id="secret-dialog" closedby="any" aria-labelledby="secret-dialog-title">
+    <div class="dialog-header">
+      <h1 id="secret-dialog-title">Store Secret in macOS Keychain</h1>
+      <button type="button" class="btn ghost icon-btn" data-close-dialog="secret-dialog" aria-label="Close">✕</button>
+    </div>
+    <form id="secret-form" class="dialog-body">
+      <p class="muted">Secrets are stored securely in macOS Keychain and never written to <code>config.yaml</code>.</p>
+      <label class="field">
+        <span>Account Name (e.g. <code>minimax-token-plan</code>)</span>
+        <input type="text" name="account" required pattern="[a-zA-Z0-9._-]+" placeholder="minimax-token-plan" autofocus>
+      </label>
+      <label class="field">
+        <span>Keychain Service</span>
+        <input type="text" name="service" value="loa" required pattern="[a-zA-Z0-9._-]+">
+      </label>
+      <label class="field">
+        <span>API Key / Token</span>
+        <input type="password" name="value" required autocomplete="off" placeholder="sk-...">
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn secondary" data-close-dialog="secret-dialog">Cancel</button>
+        <button type="submit" class="btn primary">Save to Keychain</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- NATIVE MODAL: Add / Edit Subscription -->
+  <dialog id="sub-dialog" closedby="any" aria-labelledby="sub-dialog-title">
+    <div class="dialog-header">
+      <h1 id="sub-dialog-title">Add Subscription</h1>
+      <button type="button" class="btn ghost icon-btn" data-close-dialog="sub-dialog" aria-label="Close">✕</button>
+    </div>
+    <form id="sub-form" class="dialog-body">
+      <div class="form-grid">
+        <label class="field">
+          <span>Subscription ID</span>
+          <input type="text" name="id" required pattern="[a-zA-Z0-9._-]+" placeholder="my-coding-plan" autofocus>
+        </label>
+        <label class="field">
+          <span>Display Name</span>
+          <input type="text" name="display_name" required placeholder="My Coding Plan">
+        </label>
+        <label class="field">
+          <span>Provider Type</span>
+          <select name="provider_type">
+            <option value="openai_compatible">openai_compatible</option>
+            <option value="anthropic_compatible">anthropic_compatible</option>
+            <option value="minimax">minimax</option>
+            <option value="volcengine_ark">volcengine_ark</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Secret Reference</span>
+          <input type="text" name="secret_ref" required placeholder="keychain:loa/my-coding-plan">
+        </label>
+        <label class="field">
+          <span>OpenAI Endpoint (optional)</span>
+          <input type="url" name="endpoint_openai" placeholder="https://api.example.com/v1">
+        </label>
+        <label class="field">
+          <span>Anthropic Endpoint (optional)</span>
+          <input type="url" name="endpoint_anthropic" placeholder="https://api.example.com/anthropic">
+        </label>
+        <label class="field">
+          <span>Image Gen Endpoint (optional)</span>
+          <input type="url" name="endpoint_image_gen" placeholder="https://api.example.com/v1/images/generations">
+        </label>
+        <label class="field">
+          <span>Quota Source</span>
+          <select name="quota_source">
+            <option value="local_ledger">local_ledger</option>
+            <option value="minimax_token_plan_api">minimax_token_plan_api</option>
+            <option value="volc_arkcli">volc_arkcli</option>
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span>Models JSON Array</span>
+        <textarea name="models_json" rows="6" required>[{"id":"gpt-4.1","alias":"gpt41","capabilities":["text","coding"],"preferred_protocol":"openai","context_window":128000}]</textarea>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn secondary" data-close-dialog="sub-dialog">Cancel</button>
+        <button type="submit" class="btn primary">Save Subscription</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- NATIVE MODAL: Static Profile Switch -->
+  <dialog id="switch-dialog" closedby="any" aria-labelledby="switch-dialog-title">
+    <div class="dialog-header">
+      <h1 id="switch-dialog-title">Apply Static Profile</h1>
+      <button type="button" class="btn ghost icon-btn" data-close-dialog="switch-dialog" aria-label="Close">✕</button>
+    </div>
+    <form id="switch-form" class="dialog-body">
+      <input type="hidden" name="toolId">
+      <p class="muted">LOA backs up your existing CLI config automatically so you can restore it anytime.</p>
+      <label class="field">
+        <span>Subscription</span>
+        <select name="subscriptionId" id="switch-sub-select" required autofocus></select>
+      </label>
+      <label class="field">
+        <span>Model</span>
+        <select name="modelId" id="switch-model-select" required></select>
+      </label>
+      <label class="field">
+        <span>Routing Mode</span>
+        <select name="mode">
+          <option value="gateway">Gateway Proxy (Recommended — keeps API keys in Keychain + tracks usage)</option>
+          <option value="direct">Direct Upstream (works without daemon, writes resolved key to CLI config)</option>
+        </select>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn secondary" data-close-dialog="switch-dialog">Cancel</button>
+        <button type="submit" class="btn primary">Apply Profile</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- NATIVE MODAL: Run Log Viewer -->
+  <dialog id="log-dialog" class="wide-dialog" closedby="any" aria-labelledby="log-dialog-title">
+    <div class="dialog-header">
+      <h1 id="log-dialog-title">Agent Run Log</h1>
+      <button type="button" class="btn ghost icon-btn" data-close-dialog="log-dialog" aria-label="Close">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div id="log-dialog-meta" class="muted"></div>
+      <pre id="log-dialog-content" class="log-pre"></pre>
+      <div class="dialog-actions">
+        <button type="button" class="btn primary" data-close-dialog="log-dialog" autofocus>Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

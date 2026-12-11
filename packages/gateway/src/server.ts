@@ -4,7 +4,9 @@ import type { AddressInfo } from "node:net";
 import type { SecretResolver, UsageLedger, WireProtocol } from "@loa-ai/core";
 import {
   EphemeralTokenRegistry,
+  StaticRouteRegistry,
   type EphemeralRouteGrant,
+  type StaticRouteBinding,
   type UpstreamRouteTarget,
 } from "./tokens.js";
 import {
@@ -112,32 +114,53 @@ export interface LocalGatewayDeps {
   secretResolver: SecretResolver;
   ledger: UsageLedger;
   tokenRegistry?: EphemeralTokenRegistry;
+  staticRoutes?: StaticRouteRegistry;
   translators?: ProtocolTranslatorRegistry;
 }
 
 export class LocalGatewayServer {
   readonly tokens: EphemeralTokenRegistry;
+  readonly staticRoutes: StaticRouteRegistry;
   readonly translators: ProtocolTranslatorRegistry;
   private server: http.Server | null = null;
   private boundPort: number | null = null;
+  private externalBaseUrl: string | null = null;
 
   constructor(private readonly deps: LocalGatewayDeps) {
     this.tokens = deps.tokenRegistry ?? new EphemeralTokenRegistry();
+    this.staticRoutes = deps.staticRoutes ?? new StaticRouteRegistry();
     this.translators = deps.translators ?? new ProtocolTranslatorRegistry();
   }
 
+  /**
+   * Mount this gateway onto an externally managed HTTP server (e.g. `loa daemon`).
+   */
+  attachToExternalServer(baseUrl: string): void {
+    this.externalBaseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  detachExternalServer(): void {
+    this.externalBaseUrl = null;
+  }
+
   get isRunning(): boolean {
-    return this.server !== null && this.boundPort !== null;
+    return (this.server !== null && this.boundPort !== null) || this.externalBaseUrl !== null;
   }
 
   get port(): number {
-    if (this.boundPort === null) {
-      throw new Error("LocalGatewayServer has not been started.");
+    if (this.boundPort !== null) {
+      return this.boundPort;
     }
-    return this.boundPort;
+    if (this.externalBaseUrl) {
+      return Number(new URL(this.externalBaseUrl).port) || 80;
+    }
+    throw new Error("LocalGatewayServer has not been started.");
   }
 
   get baseUrl(): string {
+    if (this.externalBaseUrl) {
+      return this.externalBaseUrl;
+    }
     return `http://127.0.0.1:${this.port}`;
   }
 
@@ -145,7 +168,14 @@ export class LocalGatewayServer {
     return `${this.baseUrl}/r/${protocol}`;
   }
 
+  getStaticRouteBaseUrl(toolId: string, protocol: WireProtocol): string {
+    return `${this.baseUrl}/s/${encodeURIComponent(toolId)}/${protocol}`;
+  }
+
   async start(port = 0): Promise<{ port: number; baseUrl: string }> {
+    if (this.externalBaseUrl) {
+      return { port: this.port, baseUrl: this.externalBaseUrl };
+    }
     if (this.server) {
       return { port: this.port, baseUrl: this.baseUrl };
     }
@@ -183,52 +213,111 @@ export class LocalGatewayServer {
     });
   }
 
+  /**
+   * Handle `/r/(openai|anthropic)/*` ephemeral proxy and `/s/<toolId>/(openai|anthropic)/*` static proxy requests.
+   * Returns `true` if the request matched a gateway proxy route and was handled.
+   */
+  async handleProxyRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): Promise<boolean> {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+
+    const ephemeralMatch = /^\/r\/(openai|anthropic)(\/.*)?$/.exec(reqUrl.pathname);
+    if (ephemeralMatch) {
+      const clientProtocol = ephemeralMatch[1] as WireProtocol;
+      const subPath = ephemeralMatch[2] ?? "";
+      const token = extractEphemeralToken(req, clientProtocol);
+      if (!token) {
+        sendJsonError(res, 401, "Missing LOA ephemeral routing token.");
+        return true;
+      }
+
+      const grant = this.tokens.lookup(token);
+      if (!grant) {
+        sendJsonError(res, 401, "Invalid or expired LOA ephemeral routing token.");
+        return true;
+      }
+
+      if (grant.allowedProtocol !== clientProtocol) {
+        sendJsonError(
+          res,
+          403,
+          `Token is scoped to protocol "${grant.allowedProtocol}", not "${clientProtocol}".`
+        );
+        return true;
+      }
+
+      await this.proxyRequestWithFailover(
+        req,
+        res,
+        grant,
+        clientProtocol,
+        `${subPath}${reqUrl.search}`,
+        "agent_proxy"
+      );
+      return true;
+    }
+
+    const staticMatch = /^\/s\/([^/]+)\/(openai|anthropic)(\/.*)?$/.exec(reqUrl.pathname);
+    if (staticMatch) {
+      const toolId = decodeURIComponent(staticMatch[1]!);
+      const clientProtocol = staticMatch[2] as WireProtocol;
+      const subPath = staticMatch[3] ?? "";
+      const token = extractEphemeralToken(req, clientProtocol);
+      if (!token) {
+        sendJsonError(res, 401, "Missing LOA static profile token.");
+        return true;
+      }
+
+      const binding = this.staticRoutes.lookup(toolId, token);
+      if (!binding) {
+        sendJsonError(res, 401, `Invalid or inactive LOA static route for tool "${toolId}".`);
+        return true;
+      }
+
+      if (binding.allowedProtocol !== clientProtocol) {
+        sendJsonError(
+          res,
+          403,
+          `Static route for "${toolId}" is scoped to "${binding.allowedProtocol}", not "${clientProtocol}".`
+        );
+        return true;
+      }
+
+      const syntheticGrant = staticBindingToGrant(binding);
+      await this.proxyRequestWithFailover(
+        req,
+        res,
+        syntheticGrant,
+        clientProtocol,
+        `${subPath}${reqUrl.search}`,
+        "static_proxy"
+      );
+      return true;
+    }
+
+    return false;
+  }
+
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
 
     if (reqUrl.pathname === "/health") {
-      const payload = JSON.stringify({ status: "ok", activeGrants: this.tokens.activeCount });
+      const payload = JSON.stringify({
+        status: "ok",
+        activeGrants: this.tokens.activeCount,
+        staticRoutes: this.staticRoutes.count,
+      });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(payload);
       return;
     }
 
-    const match = /^\/r\/(openai|anthropic)(\/.*)?$/.exec(reqUrl.pathname);
-    if (!match) {
+    const handled = await this.handleProxyRequest(req, res);
+    if (!handled) {
       sendJsonError(res, 404, `Unknown gateway route: ${reqUrl.pathname}`);
-      return;
     }
-
-    const clientProtocol = match[1] as WireProtocol;
-    const subPath = match[2] ?? "";
-    const token = extractEphemeralToken(req, clientProtocol);
-    if (!token) {
-      sendJsonError(res, 401, "Missing LOA ephemeral routing token.");
-      return;
-    }
-
-    const grant = this.tokens.lookup(token);
-    if (!grant) {
-      sendJsonError(res, 401, "Invalid or expired LOA ephemeral routing token.");
-      return;
-    }
-
-    if (grant.allowedProtocol !== clientProtocol) {
-      sendJsonError(
-        res,
-        403,
-        `Token is scoped to protocol "${grant.allowedProtocol}", not "${clientProtocol}".`
-      );
-      return;
-    }
-
-    await this.proxyRequestWithFailover(
-      req,
-      res,
-      grant,
-      clientProtocol,
-      `${subPath}${reqUrl.search}`
-    );
   }
 
   private buildCandidateTargets(grant: EphemeralRouteGrant): UpstreamRouteTarget[] {
@@ -249,7 +338,8 @@ export class LocalGatewayServer {
     res: http.ServerResponse,
     grant: EphemeralRouteGrant,
     clientProtocol: WireProtocol,
-    clientSuffix: string
+    clientSuffix: string,
+    usageKind: "agent_proxy" | "static_proxy" = "agent_proxy"
   ): Promise<void> {
     const rawBody = await readRequestBody(req);
     const contentType = Array.isArray(req.headers["content-type"])
@@ -271,7 +361,7 @@ export class LocalGatewayServer {
         realKey = await this.deps.secretResolver.resolve(target.secretRef);
       } catch (err) {
         const msg = `Failed to resolve subscription credential: ${err instanceof Error ? err.message : String(err)}`;
-        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg, usageKind);
         lastFailureStatus = 500;
         lastFailureMessage = msg;
         if (hasMoreCandidates) {
@@ -291,7 +381,7 @@ export class LocalGatewayServer {
         translator = this.translators.get(clientProtocol, target.upstreamProtocol);
         if (!translator) {
           const msg = `No protocol translator registered for ${clientProtocol} -> ${target.upstreamProtocol}`;
-          await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+          await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg, usageKind);
           lastFailureStatus = 501;
           lastFailureMessage = msg;
           if (hasMoreCandidates) {
@@ -309,7 +399,7 @@ export class LocalGatewayServer {
           const msg = `Protocol translation failed (${clientProtocol} -> ${target.upstreamProtocol}): ${
             err instanceof Error ? err.message : String(err)
           }`;
-          await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+          await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg, usageKind);
           sendJsonError(res, 400, msg);
           return;
         }
@@ -361,7 +451,7 @@ export class LocalGatewayServer {
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg, usageKind);
         lastFailureStatus = 502;
         lastFailureMessage = `Upstream request failed: ${msg}`;
         if (hasMoreCandidates) {
@@ -376,14 +466,14 @@ export class LocalGatewayServer {
         // Drain body so socket can be reused, log failed attempt, then failover
         await upstreamRes.arrayBuffer().catch(() => undefined);
         const msg = `Upstream HTTP ${upstreamRes.status} (triggering failover)`;
-        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg, usageKind);
         grant.stats.failovers += 1;
         lastFailureStatus = upstreamRes.status;
         lastFailureMessage = msg;
         continue;
       }
 
-      await this.streamOrTranslateResponse(res, upstreamRes, grant, target, translator, startedAt);
+      await this.streamOrTranslateResponse(res, upstreamRes, grant, target, translator, startedAt, usageKind);
       return;
     }
 
@@ -396,7 +486,8 @@ export class LocalGatewayServer {
     grant: EphemeralRouteGrant,
     target: UpstreamRouteTarget,
     translator: ProtocolTranslator | undefined,
-    startedAt: number
+    startedAt: number,
+    usageKind: "agent_proxy" | "static_proxy" = "agent_proxy"
   ): Promise<void> {
     const respHeaders: Record<string, string> = {};
     upstreamRes.headers.forEach((value, key) => {
@@ -450,7 +541,9 @@ export class LocalGatewayServer {
           "ok",
           finalResult.usage.inputTokens,
           finalResult.usage.outputTokens,
-          finalResult.usage.totalTokens
+          finalResult.usage.totalTokens,
+          undefined,
+          usageKind
         );
         return;
       }
@@ -471,14 +564,16 @@ export class LocalGatewayServer {
           "ok",
           translated.usage.inputTokens,
           translated.usage.outputTokens,
-          translated.usage.totalTokens
+          translated.usage.totalTokens,
+          undefined,
+          usageKind
         );
         return;
       } catch (err) {
         const msg = `Failed to translate upstream JSON response: ${
           err instanceof Error ? err.message : String(err)
         }`;
-        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg);
+        await this.recordProxyUsage(grant, target, startedAt, "error", 0, 0, 0, msg, usageKind);
         sendJsonError(res, 502, msg);
         return;
       }
@@ -530,7 +625,8 @@ export class LocalGatewayServer {
       parsedUsage.inputTokens,
       parsedUsage.outputTokens,
       parsedUsage.totalTokens,
-      upstreamRes.ok ? undefined : `Upstream HTTP ${upstreamRes.status}`
+      upstreamRes.ok ? undefined : `Upstream HTTP ${upstreamRes.status}`,
+      usageKind
     );
   }
 
@@ -542,7 +638,8 @@ export class LocalGatewayServer {
     inputTokens: number,
     outputTokens: number,
     totalTokens: number,
-    errorMessage?: string
+    errorMessage?: string,
+    usageKind: "agent_proxy" | "static_proxy" = "agent_proxy"
   ): Promise<void> {
     grant.stats.requests += 1;
     grant.stats.inputTokens += inputTokens;
@@ -563,7 +660,7 @@ export class LocalGatewayServer {
         id: crypto.randomUUID(),
         timestamp: new Date().toISOString(),
         runId: grant.runId,
-        kind: "agent_proxy",
+        kind: usageKind,
         subscriptionId: target.subscriptionId,
         modelId: target.modelId,
         toolId: grant.toolId,
@@ -580,4 +677,27 @@ export class LocalGatewayServer {
       // Usage ledger write failures must not crash active proxy traffic
     }
   }
+}
+
+function staticBindingToGrant(binding: StaticRouteBinding): EphemeralRouteGrant {
+  return {
+    token: binding.token,
+    runId: `static_${binding.toolId}_${crypto.randomBytes(4).toString("hex")}`,
+    subscriptionId: binding.subscriptionId,
+    modelId: binding.modelId,
+    toolId: binding.toolId,
+    allowedProtocol: binding.allowedProtocol,
+    upstreamProtocol: binding.upstreamProtocol,
+    upstreamBaseUrl: binding.upstreamBaseUrl,
+    secretRef: binding.secretRef,
+    fallbackTargets: binding.fallbackTargets,
+    expiresAt: Number.MAX_SAFE_INTEGER,
+    stats: {
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      failovers: 0,
+    },
+  };
 }

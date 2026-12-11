@@ -46,6 +46,36 @@ export async function configExists(explicitPath?: string): Promise<boolean> {
   }
 }
 
+export async function saveConfig(
+  config: LoaConfig,
+  explicitPath?: string
+): Promise<{ path: string; backupPath?: string }> {
+  const validated = LoaConfigSchema.parse(config);
+  const targetPath = path.resolve(expandHome(explicitPath ?? getDefaultConfigPath()));
+  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+
+  let backupPath: string | undefined;
+  try {
+    const existing = await fs.readFile(targetPath, "utf8");
+    backupPath = `${targetPath}.bak-${Date.now()}`;
+    await fs.writeFile(backupPath, existing, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw err;
+    }
+  }
+
+  const header =
+    "# LOA (Leader of AI) Configuration\n" +
+    "# Credentials are NEVER stored in plaintext here; use `env:VAR_NAME` or `keychain:loa/<name>`.\n\n";
+  const yamlText = `${header}${YAML.stringify(validated, { lineWidth: 120 })}`;
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  await fs.writeFile(tmpPath, yamlText, "utf8");
+  await fs.rename(tmpPath, targetPath);
+
+  return { path: targetPath, backupPath };
+}
+
 export function generateDefaultConfigYaml(): string {
   return `# LOA (Leader of AI) Configuration
 # Credentials are NEVER stored in plaintext here; use \`env:VAR_NAME\` or \`keychain:loa/<name>\`.
@@ -61,6 +91,11 @@ defaults:
     - "~/Desktop"
     - "~/Projects"
     - "/tmp"
+
+daemon:
+  host: "127.0.0.1"
+  port: 4318
+  static_routes_enabled: true
 
 subscriptions:
   minimax-token-plan:

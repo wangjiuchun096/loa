@@ -1,6 +1,6 @@
 {
   "name": "@loa-ai/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -13,6 +13,7 @@
     "@loa-ai/gateway": "workspace:*",
     "@loa-ai/runner": "workspace:*",
     "@loa-ai/mcp-server": "workspace:*",
+    "@loa-ai/daemon": "workspace:*",
     "commander": "^13.1.0"
   }
 }

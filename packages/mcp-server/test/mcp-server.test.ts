@@ -11,7 +11,7 @@ import {
   generateDefaultConfigYaml,
 } from "@loa-ai/core";
 import { ToolRegistry } from "@loa-ai/runner";
-import { createLoaMcpRuntime, syncAntigravityPrimary } from "../src/index.js";
+import { createLoaMcpRuntime, syncAntigravityPrimary, syncPrimaryTool } from "../src/index.js";
 
 describe("@loa-ai/mcp-server", () => {
   const cleanups: Array<() => Promise<void>> = [];
@@ -152,5 +152,33 @@ describe("@loa-ai/mcp-server", () => {
     };
     expect(quotaJson.quotas[0]?.subscriptionId).toBe("volc-agent-plan");
     expect(quotaJson.quotas[0]?.accuracy).toBe("local_estimated");
+  });
+
+  it("syncs multi-primary tools (cursor / claude-code) with Streamable HTTP transport", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "loa-multi-primary-"));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+    const cursorMcpPath = path.join(tmpDir, "cursor-mcp.json");
+    const config = LoaConfigSchema.parse({
+      version: 1,
+      daemon: { host: "127.0.0.1", port: 4318, static_routes_enabled: true },
+    });
+
+    const res = await syncPrimaryTool("cursor", config, [], {
+      transport: "http",
+      httpUrl: "http://127.0.0.1:4318/mcp",
+      mcpConfigPathOverride: cursorMcpPath,
+    });
+
+    expect(res.target).toBe("cursor");
+    expect(res.transport).toBe("http");
+    expect(res.skillPath).toBeUndefined();
+    const written = JSON.parse(await fs.readFile(cursorMcpPath, "utf8")) as {
+      mcpServers: { loa: { type: string; url: string } };
+    };
+    expect(written.mcpServers.loa).toEqual({
+      type: "http",
+      url: "http://127.0.0.1:4318/mcp",
+    });
   });
 });

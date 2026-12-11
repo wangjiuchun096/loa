@@ -1,0 +1,245 @@
+import fs from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  DefaultSecretResolver,
+  LOA_VERSION,
+  UsageLedger,
+  saveConfig,
+  LoaConfigSchema,
+} from "@loa-ai/core";
+import { ToolRegistry, applyStaticProfile } from "@loa-ai/runner";
+import { LoaDaemonServer, generateLaunchAgentPlist } from "../src/index.js";
+
+async function startMockOpenAiUpstream(): Promise<{
+  url: string;
+  receivedAuth: string[];
+  close(): Promise<void>;
+}> {
+  const receivedAuth: string[] = [];
+  const server = http.createServer(async (req, res) => {
+    receivedAuth.push(String(req.headers.authorization ?? ""));
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { model?: string };
+
+    const resp = JSON.stringify({
+      id: "chatcmpl-static-1",
+      object: "chat.completion",
+      model: body.model,
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "STATIC_PROXY_OK" },
+          finish_reason: "stop",
+        },
+      ],
+      usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+    });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(resp);
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${addr.port}/v1`,
+    receivedAuth,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+describe("@loa-ai/daemon", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  it("serves Web Control Panel, REST API with CSRF guard, static proxy translation, and Streamable HTTP MCP", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "loa-daemon-test-"));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+    const upstream = await startMockOpenAiUpstream();
+    cleanups.push(() => upstream.close());
+
+    const cfgPath = path.join(tmpDir, "config.yaml");
+    const dbPath = path.join(tmpDir, "loa.db");
+    const statePath = path.join(tmpDir, "static-profiles.json");
+    const claudeCfgPath = path.join(tmpDir, "claude-settings.json");
+
+    const config = LoaConfigSchema.parse({
+      version: 1,
+      subscriptions: {
+        "openai-only-sub": {
+          display_name: "OpenAI Only Sub",
+          provider_type: "openai_compatible",
+          enabled: true,
+          auth: { secret_ref: "env:TEST_API_KEY" },
+          endpoints: { openai: upstream.url },
+          quota: { source: "local_ledger", reset_cycle: "monthly" },
+          models: [
+            {
+              id: "gpt-coder",
+              alias: "coder",
+              capabilities: ["text", "coding"],
+              preferred_protocol: "openai",
+              context_window: 200000,
+            },
+          ],
+        },
+      },
+    });
+    await saveConfig(config, cfgPath);
+
+    const secretResolver = new DefaultSecretResolver({ TEST_API_KEY: "sk-real-upstream-key" });
+    const ledger = new UsageLedger(dbPath);
+    cleanups.push(async () => ledger.close());
+
+    const daemon = new LoaDaemonServer({
+      configPath: cfgPath,
+      host: "127.0.0.1",
+      port: 0,
+      secretResolver,
+      ledger,
+      toolRegistry: new ToolRegistry(),
+      staticProfilesStatePath: statePath,
+    });
+    const bound = await daemon.start(0);
+    cleanups.push(() => daemon.stop());
+
+    // 1. Health & Web UI assets
+    const healthRes = await fetch(`${bound.baseUrl}/health`);
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as { status: string; version: string };
+    expect(healthJson.status).toBe("ok");
+    expect(healthJson.version).toBe(LOA_VERSION);
+
+    const uiHtml = await (await fetch(`${bound.baseUrl}/`)).text();
+    expect(uiHtml).toContain("LOA — Local AI Asset Control Plane");
+    expect(uiHtml).toContain('<meta name="color-scheme" content="light dark">');
+
+    // 2. REST API: overview & route simulation
+    const overviewRes = await fetch(`${bound.baseUrl}/api/overview`);
+    expect(overviewRes.status).toBe(200);
+    const overview = (await overviewRes.json()) as {
+      version: string;
+      ledgerBackend: string;
+      quotas: Array<{ subscriptionId: string }>;
+    };
+    expect(overview.version).toBe(LOA_VERSION);
+    expect(overview.ledgerBackend).toBe("sqlite");
+    expect(overview.quotas[0]?.subscriptionId).toBe("openai-only-sub");
+
+    const routeRes = await fetch(`${bound.baseUrl}/api/route?capability=coding&tool=claude`);
+    expect(routeRes.status).toBe(200);
+    const routeJson = (await routeRes.json()) as {
+      selected: { subscriptionId: string; protocolPlan: { translated: boolean } };
+    };
+    expect(routeJson.selected.subscriptionId).toBe("openai-only-sub");
+    expect(routeJson.selected.protocolPlan.translated).toBe(true);
+
+    // 3. CSRF guard rejects cross-origin state-changing requests, while allowing native Tauri WebView origin
+    const csrfRes = await fetch(`${bound.baseUrl}/api/subscriptions/bad`, {
+      method: "DELETE",
+      headers: { origin: "https://evil.example" },
+    });
+    expect(csrfRes.status).toBe(403);
+
+    const tauriPreflight = await fetch(`${bound.baseUrl}/api/overview`, {
+      method: "OPTIONS",
+      headers: { origin: "tauri://localhost" },
+    });
+    expect(tauriPreflight.status).toBe(204);
+    expect(tauriPreflight.headers.get("access-control-allow-origin")).toBe("tauri://localhost");
+
+    // 4. Apply static profile for Claude -> routes Anthropic client to OpenAI upstream via daemon `/s/claude/anthropic`
+    const switchRes = await applyStaticProfile(
+      {
+        toolId: "claude",
+        subscriptionId: "openai-only-sub",
+        modelId: "gpt-coder",
+        mode: "gateway",
+        daemonBaseUrl: bound.baseUrl,
+        configTargetOverrides: { claude: claudeCfgPath },
+        stateFilePath: statePath,
+        backupsDir: path.join(tmpDir, "backups"),
+      },
+      {
+        config,
+        secretResolver,
+        toolRegistry: daemon.toolRegistry,
+        staticRoutes: daemon.gateway.staticRoutes,
+      }
+    );
+
+    const staticProxyRes = await fetch(`${bound.baseUrl}/s/claude/anthropic/v1/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": switchRes.entry.staticToken!,
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-fake",
+        max_tokens: 64,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(staticProxyRes.status).toBe(200);
+    const staticProxyBody = (await staticProxyRes.json()) as {
+      content: Array<{ text: string }>;
+    };
+    expect(staticProxyBody.content[0]?.text).toBe("STATIC_PROXY_OK");
+    expect(upstream.receivedAuth).toEqual(["Bearer sk-real-upstream-key"]);
+
+    // Verify usage logged in SQLite as `static_proxy`
+    const usageRes = await fetch(`${bound.baseUrl}/api/usage`);
+    const usageJson = (await usageRes.json()) as {
+      records: Array<{ kind: string; totalTokens: number }>;
+    };
+    expect(usageJson.records.some((r) => r.kind === "static_proxy" && r.totalTokens === 20)).toBe(
+      true
+    );
+
+    // 5. Streamable HTTP MCP endpoint responds to JSON-RPC initialize
+    const mcpRes = await fetch(`${bound.baseUrl}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "vitest", version: "1.0.0" },
+        },
+      }),
+    });
+    expect(mcpRes.status).toBe(200);
+    const mcpInit = (await mcpRes.json()) as { result?: { serverInfo?: { name: string; version: string } } };
+    expect(mcpInit.result?.serverInfo?.name).toBe("loa");
+    expect(mcpInit.result?.serverInfo?.version).toBe(LOA_VERSION);
+  });
+
+  it("generates a valid macOS LaunchAgent plist", () => {
+    const plist = generateLaunchAgentPlist({
+      nodePath: "/opt/homebrew/bin/node",
+      cliScriptPath: "/Users/test/.loa/app/current/bin/loa.mjs",
+      host: "127.0.0.1",
+      port: 4318,
+      logPath: "/Users/test/.loa/daemon.log",
+    });
+    expect(plist).toContain("<string>ai.loa.daemon</string>");
+    expect(plist).toContain("<string>--foreground</string>");
+    expect(plist).toContain("<key>RunAtLoad</key>");
+  });
+});

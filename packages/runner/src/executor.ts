@@ -430,6 +430,37 @@ export async function invokeAgent(
     };
   }
 
+  try {
+    const ledgerToRecord = deps.ledger ?? new UsageLedger();
+    await ledgerToRecord.recordAgentRun({
+      runId: result.runId,
+      timestamp: new Date(startedAt).toISOString(),
+      tool: result.tool,
+      subscription: result.subscription,
+      model: result.model,
+      protocol: result.protocol,
+      upstreamProtocol: result.upstreamProtocol,
+      protocolTranslated: result.protocolTranslated,
+      status: result.status,
+      exitCode: result.exitCode,
+      durationMs: result.durationMs,
+      cwd: resolvedCwd,
+      promptPreview: input.prompt.slice(0, 240),
+      summary: result.summary,
+      changedFiles: result.changedFiles,
+      requests: result.usage.requests,
+      inputTokens: result.usage.inputTokens,
+      outputTokens: result.usage.outputTokens,
+      totalTokens: result.usage.totalTokens,
+      failovers: result.usage.failovers,
+      autoSelected: useAuto,
+      routingScore,
+      logPath: result.logPath,
+    });
+  } catch {
+    // Recording run metadata must not fail an otherwise completed agent run
+  }
+
   return result;
 }
 
