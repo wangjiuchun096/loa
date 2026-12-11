@@ -121,8 +121,18 @@ describe("@loa-ai/daemon", () => {
     expect(healthJson.version).toBe(LOA_VERSION);
 
     const uiHtml = await (await fetch(`${bound.baseUrl}/`)).text();
+    expect(uiHtml).toContain('<html lang="en">');
     expect(uiHtml).toContain("LOA — Local AI Asset Control Plane");
     expect(uiHtml).toContain('<meta name="color-scheme" content="light dark">');
+    expect(uiHtml).toContain('id="lang-select"');
+    expect(uiHtml).toContain('<option value="zh-CN">简体中文</option>');
+    expect(uiHtml).toContain('<option value="zh-TW">繁體中文</option>');
+
+    const i18nRes = await fetch(`${bound.baseUrl}/i18n.js`);
+    expect(i18nRes.status).toBe(200);
+    expect(i18nRes.headers.get("content-type")).toContain("text/javascript");
+    const i18nSrc = await i18nRes.text();
+    expect(i18nSrc).toContain('DEFAULT_LOCALE = "en"');
 
     // 2. REST API: overview & route simulation
     const overviewRes = await fetch(`${bound.baseUrl}/api/overview`);

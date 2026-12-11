@@ -1,32 +1,28 @@
-const SECTION_META = {
-  overview: [
-    "Overview & Quotas",
-    "Real-time subscription quotas, local gateway traffic, and active AI assets.",
-  ],
-  subscriptions: [
-    "Subscriptions & Credentials",
-    "Manage subscriptions, models, and macOS Keychain secrets without storing plaintext keys.",
-  ],
-  routing: [
-    "Smart Routing Lab",
-    "Simulate quota-aware auto-routing, protocol translation, and failover order.",
-  ],
-  tools: [
-    "Local Tools & Static Switch",
-    "Inspect installed CLI tools and bind static profiles (cc-switch) with backup & restore.",
-  ],
-  runs: [
-    "Runs & Usage Ledger",
-    "Browse SQLite-backed CLI agent execution history, changed files, and gateway traffic.",
-  ],
-  system: [
-    "Primary Tools & System",
-    "One-click mount Meta-MCP to your primary tool and inspect daemon/update status.",
-  ],
+import { getIntlLocale, initI18n, onLocaleChange, setLocale, t } from "./i18n.js";
+
+const SECTION_KEYS = {
+  overview: ["section.overview.title", "section.overview.subtitle"],
+  subscriptions: ["section.subscriptions.title", "section.subscriptions.subtitle"],
+  routing: ["section.routing.title", "section.routing.subtitle"],
+  tools: ["section.tools.title", "section.tools.subtitle"],
+  runs: ["section.runs.title", "section.runs.subtitle"],
+  system: ["section.system.title", "section.system.subtitle"],
 };
 
+let cachedOverview = null;
 let cachedSubscriptions = [];
+let cachedSubscriptionsLoaded = false;
+let cachedToolsData = null;
+let cachedRunsData = null;
+let cachedUsageData = null;
+let cachedSystemData = null;
+let cachedRoutingState = null;
+let cachedDesktopStatus = null;
+let daemonOnline = true;
 let activeSection = "overview";
+let activeSubDialogEditId = null;
+let activeSwitchDialogTool = null;
+let activeLogDialogRunId = null;
 
 function esc(value) {
   return String(value ?? "")
@@ -37,7 +33,7 @@ function esc(value) {
 }
 
 function fmtNumber(n) {
-  return Number(n || 0).toLocaleString("en-US");
+  return Number(n || 0).toLocaleString(getIntlLocale());
 }
 
 function fmtDuration(ms) {
@@ -49,10 +45,16 @@ function fmtDuration(ms) {
 function fmtTime(iso) {
   if (!iso) return "-";
   try {
-    return new Date(iso).toLocaleString();
+    return new Date(iso).toLocaleString(getIntlLocale());
   } catch {
     return iso;
   }
+}
+
+function translateStatus(status) {
+  const key = `status.${status}`;
+  const translated = t(key);
+  return translated === key ? status : translated;
 }
 
 const IS_TAURI = Boolean(window.__TAURI_INTERNALS__);
@@ -63,7 +65,7 @@ const API_BASE =
 
 async function tauriInvoke(cmd, args = {}) {
   if (!window.__TAURI_INTERNALS__?.invoke) {
-    throw new Error("Native Tauri IPC is only available inside the LOA Desktop app.");
+    throw new Error(t("error.tauriOnly"));
   }
   return window.__TAURI_INTERNALS__.invoke(cmd, args);
 }
@@ -91,6 +93,29 @@ function showToast(message, kind = "ok") {
   toastTimer = setTimeout(() => {
     el.hidden = true;
   }, 4500);
+}
+
+function updateSectionHeader(section = activeSection) {
+  const [titleKey, subtitleKey] = SECTION_KEYS[section] || [];
+  document.getElementById("page-title").textContent = titleKey ? t(titleKey) : "LOA";
+  document.getElementById("page-subtitle").textContent = subtitleKey ? t(subtitleKey) : "";
+}
+
+function updateDaemonBadge() {
+  const dot = document.getElementById("daemon-dot");
+  const label = document.getElementById("daemon-status-label");
+  if (dot) {
+    dot.className = `status-dot ${daemonOnline ? "ok" : "err"}`;
+  }
+  if (label) {
+    label.textContent = t(daemonOnline ? "daemon.online" : "daemon.offline");
+  }
+  if (cachedOverview) {
+    document.getElementById("daemon-meta").textContent = t("daemon.meta", {
+      host: cachedOverview.daemon.baseUrl.replace(/^http:\/\//, ""),
+      pid: cachedOverview.daemon.pid,
+    });
+  }
 }
 
 // Safari fallback for <dialog closedby="any">
@@ -139,9 +164,7 @@ function switchSection(section) {
   for (const sec of document.querySelectorAll(".view-section")) {
     sec.hidden = sec.id !== `view-${section}`;
   }
-  const [title, subtitle] = SECTION_META[section] || ["LOA", ""];
-  document.getElementById("page-title").textContent = title;
-  document.getElementById("page-subtitle").textContent = subtitle;
+  updateSectionHeader(section);
   void refreshSection(section);
 }
 
@@ -151,37 +174,40 @@ for (const btn of document.querySelectorAll(".nav-btn")) {
   });
 }
 
-async function loadOverview(forceRefreshQuota = false) {
-  if (forceRefreshQuota) {
-    await api("/api/quotas?refresh=1");
-  }
-  const data = await api("/api/overview");
+function renderOverview(data) {
+  if (!data) return;
   document.getElementById("sidebar-version").textContent = `v${data.version}`;
-  document.getElementById("daemon-meta").textContent = `${data.daemon.baseUrl.replace(/^http:\/\//, "")} · pid ${data.daemon.pid}`;
+  updateDaemonBadge();
   document.getElementById("ledger-path-label").textContent = `${data.ledgerBackend.toUpperCase()} · ${data.ledgerPath}`;
 
-  const readyTools = data.tools.filter((t) => t.installed).length;
+  const readyTools = data.tools.filter((tool) => tool.installed).length;
   const activeStatic = Object.keys(data.staticProfiles || {}).length;
   const kpis = [
     {
-      label: "Total Requests",
+      label: t("overview.kpi.totalRequests"),
       value: fmtNumber(data.totals.requests),
-      sub: `${fmtNumber(data.totals.succeeded)} ok · ${fmtNumber(data.totals.failed)} err`,
+      sub: t("overview.kpi.totalRequestsSub", {
+        ok: fmtNumber(data.totals.succeeded),
+        err: fmtNumber(data.totals.failed),
+      }),
     },
     {
-      label: "Total Tokens",
+      label: t("overview.kpi.totalTokens"),
       value: fmtNumber(data.totals.totalTokens),
-      sub: `in ${fmtNumber(data.totals.inputTokens)} / out ${fmtNumber(data.totals.outputTokens)}`,
+      sub: t("overview.kpi.totalTokensSub", {
+        input: fmtNumber(data.totals.inputTokens),
+        output: fmtNumber(data.totals.outputTokens),
+      }),
     },
     {
-      label: "Generated Images",
+      label: t("overview.kpi.generatedImages"),
       value: fmtNumber(data.totals.generatedImages),
-      sub: "Direct multimodal artifacts",
+      sub: t("overview.kpi.generatedImagesSub"),
     },
     {
-      label: "Local CLI Tools",
+      label: t("overview.kpi.localCliTools"),
       value: `${readyTools} / ${data.tools.length}`,
-      sub: `${activeStatic} static switch active`,
+      sub: t("overview.kpi.localCliToolsSub", { count: activeStatic }),
     },
   ];
 
@@ -203,11 +229,21 @@ async function loadOverview(forceRefreshQuota = false) {
   renderRunsTable("overview-recent-runs", data.recentRuns, true);
 }
 
+async function loadOverview(forceRefreshQuota = false) {
+  if (forceRefreshQuota) {
+    await api("/api/quotas?refresh=1");
+  }
+  const data = await api("/api/overview");
+  daemonOnline = true;
+  cachedOverview = data;
+  renderOverview(data);
+}
+
 function renderQuotaCard(q) {
   const accuracyBadge =
     q.accuracy === "api_exact"
-      ? `<span class="badge ok">API Exact</span>`
-      : `<span class="badge warn">Local Estimated</span>`;
+      ? `<span class="badge ok">${esc(t("quota.apiExact"))}</span>`
+      : `<span class="badge warn">${esc(t("quota.localEstimated"))}</span>`;
 
   const windowsHtml =
     q.health && q.health.windows && q.health.windows.length > 0
@@ -217,13 +253,15 @@ function renderQuotaCard(q) {
             const cls = pct <= 15 ? "err" : pct <= 40 ? "warn" : "ok";
             const resetNote =
               typeof w.hoursUntilReset === "number"
-                ? ` · resets in ${w.hoursUntilReset < 24 ? `${w.hoursUntilReset.toFixed(1)}h` : `${(w.hoursUntilReset / 24).toFixed(1)}d`}`
+                ? w.hoursUntilReset < 24
+                  ? t("quota.resetsInHours", { value: w.hoursUntilReset.toFixed(1) })
+                  : t("quota.resetsInDays", { value: (w.hoursUntilReset / 24).toFixed(1) })
                 : "";
             return `
               <div class="quota-window">
                 <div class="quota-window-head">
                   <span>${esc(w.label)}${esc(resetNote)}</span>
-                  <strong>${pct}% left</strong>
+                  <strong>${esc(t("quota.pctLeft", { pct }))}</strong>
                 </div>
                 <div class="bar-track">
                   <div class="bar-fill ${cls}" style="width: ${pct}%"></div>
@@ -231,7 +269,13 @@ function renderQuotaCard(q) {
               </div>`;
           })
           .join("")
-      : `<p class="muted">${esc(q.remoteError || `Cycle: ${q.resetCycle} (local ledger counting)`)}</p>`;
+      : `<p class="muted">${esc(q.remoteError || t("quota.cycleFallback", { cycle: q.resetCycle }))}</p>`;
+
+  const localUsageHtml = t("quota.localUsage", {
+    reqs: esc(fmtNumber(q.localUsage.requests)),
+    tokens: esc(fmtNumber(q.localUsage.totalTokens)),
+    imgs: esc(fmtNumber(q.localUsage.generatedImages)),
+  });
 
   return `
     <article class="card">
@@ -243,31 +287,26 @@ function renderQuotaCard(q) {
         ${accuracyBadge}
       </div>
       ${windowsHtml}
-      <div class="muted">
-        Local usage: <strong>${fmtNumber(q.localUsage.requests)}</strong> reqs ·
-        <strong>${fmtNumber(q.localUsage.totalTokens)}</strong> tokens ·
-        <strong>${fmtNumber(q.localUsage.generatedImages)}</strong> imgs
-      </div>
+      <div class="muted">${localUsageHtml}</div>
     </article>`;
 }
 
-async function loadSubscriptions() {
-  const data = await api("/api/subscriptions");
-  cachedSubscriptions = data.subscriptions;
+function renderSubscriptions() {
+  if (!cachedSubscriptionsLoaded) return;
   const container = document.getElementById("subscriptions-list");
 
   if (cachedSubscriptions.length === 0) {
-    container.innerHTML = `<div class="card"><p class="muted">No subscriptions configured yet.</p></div>`;
+    container.innerHTML = `<div class="card"><p class="muted">${esc(t("subs.empty"))}</p></div>`;
     return;
   }
 
   container.innerHTML = cachedSubscriptions
     .map((s) => {
       const secretBadge = !s.enabled
-        ? `<span class="badge">Disabled</span>`
+        ? `<span class="badge">${esc(t("subs.badge.disabled"))}</span>`
         : s.secretStatus.available
-          ? `<span class="badge ok">Secret Ready</span>`
-          : `<span class="badge err">Missing Secret</span>`;
+          ? `<span class="badge ok">${esc(t("subs.badge.secretReady"))}</span>`
+          : `<span class="badge err">${esc(t("subs.badge.missingSecret"))}</span>`;
 
       const models = (s.models || [])
         .map(
@@ -287,15 +326,70 @@ async function loadSubscriptions() {
             </div>
             ${secretBadge}
           </div>
-          <div class="muted">Secret ref: <code>${esc(s.auth.secret_ref)}</code></div>
-          <div class="muted">Quota: <code>${esc(s.quota.source)}</code> (${esc(s.quota.reset_cycle)})</div>
+          <div class="muted">${esc(t("subs.secretRefLabel"))} <code>${esc(s.auth.secret_ref)}</code></div>
+          <div class="muted">${esc(t("subs.quotaLabel"))} <code>${esc(s.quota.source)}</code> (${esc(s.quota.reset_cycle)})</div>
           <div class="model-list">${models}</div>
           <div class="card-actions">
             <button type="button" class="btn sm secondary" data-toggle-sub="${esc(s.id)}">
-              ${s.enabled ? "Disable" : "Enable"}
+              ${esc(s.enabled ? t("actions.disable") : t("actions.enable"))}
             </button>
-            <button type="button" class="btn sm secondary" data-edit-sub="${esc(s.id)}">Edit</button>
-            <button type="button" class="btn sm danger" data-delete-sub="${esc(s.id)}">Delete</button>
+            <button type="button" class="btn sm secondary" data-edit-sub="${esc(s.id)}">${esc(t("actions.edit"))}</button>
+            <button type="button" class="btn sm danger" data-delete-sub="${esc(s.id)}">${esc(t("actions.delete"))}</button>
+          </div>
+        </article>`;
+    })
+    .join("");
+}
+
+async function loadSubscriptions() {
+  const data = await api("/api/subscriptions");
+  cachedSubscriptions = data.subscriptions;
+  cachedSubscriptionsLoaded = true;
+  renderSubscriptions();
+}
+
+function renderTools(toolsData) {
+  if (!toolsData) return;
+  const staticProfiles = toolsData.staticProfiles || {};
+  const container = document.getElementById("tools-list");
+
+  container.innerHTML = toolsData.tools
+    .map((tool) => {
+      const active = staticProfiles[tool.id];
+      const installBadge = tool.installed
+        ? `<span class="badge ok">${esc(t("tools.badge.installed"))}</span>`
+        : `<span class="badge err">${esc(t("tools.badge.notFound"))}</span>`;
+      const activeBlock = active
+        ? `
+          <div class="code-box">
+            <strong>${esc(t("tools.activeProfile", { mode: active.mode }))}</strong><br>
+            ${esc(active.subscriptionId)} / ${esc(active.modelId)}<br>
+            ${esc(t("tools.protocolLine", { client: active.clientProtocol, upstream: active.upstreamProtocol }))}<br>
+            ${esc(t("tools.targetLine", { path: active.targetConfigPath }))}
+          </div>`
+        : `<p class="muted">${esc(t("tools.noOverride"))}</p>`;
+
+      return `
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">${esc(tool.id)}</h3>
+              <div class="card-id">${esc(tool.version || tool.error || "")}</div>
+            </div>
+            ${installBadge}
+          </div>
+          <div class="muted">${esc(t("tools.binaryLabel"))} <code>${esc(tool.binaryPath || t("tools.notDetected"))}</code></div>
+          <div class="muted">${esc(t("tools.protocolsLabel"))} ${esc((tool.supportedProtocols || []).join(", "))}</div>
+          ${activeBlock}
+          <div class="card-actions">
+            <button type="button" class="btn sm primary" data-open-switch="${esc(tool.id)}">
+              ${esc(active ? t("tools.changeProfile") : t("tools.applyProfile"))}
+            </button>
+            ${
+              active
+                ? `<button type="button" class="btn sm danger" data-restore-switch="${esc(tool.id)}">${esc(t("tools.restoreOriginal"))}</button>`
+                : ""
+            }
           </div>
         </article>`;
     })
@@ -305,62 +399,16 @@ async function loadSubscriptions() {
 async function loadTools() {
   const [toolsData, subsData] = await Promise.all([api("/api/tools"), api("/api/subscriptions")]);
   cachedSubscriptions = subsData.subscriptions;
-  const staticProfiles = toolsData.staticProfiles || {};
-  const container = document.getElementById("tools-list");
-
-  container.innerHTML = toolsData.tools
-    .map((t) => {
-      const active = staticProfiles[t.id];
-      const installBadge = t.installed
-        ? `<span class="badge ok">Installed</span>`
-        : `<span class="badge err">Not Found</span>`;
-      const activeBlock = active
-        ? `
-          <div class="code-box">
-            <strong>Static Profile Active (${esc(active.mode)})</strong><br>
-            ${esc(active.subscriptionId)} / ${esc(active.modelId)}<br>
-            Protocol: ${esc(active.clientProtocol)} → ${esc(active.upstreamProtocol)}<br>
-            Target: ${esc(active.targetConfigPath)}
-          </div>`
-        : `<p class="muted">No static override applied (clean native config).</p>`;
-
-      return `
-        <article class="card">
-          <div class="card-head">
-            <div>
-              <h3 class="card-title">${esc(t.id)}</h3>
-              <div class="card-id">${esc(t.version || t.error || "")}</div>
-            </div>
-            ${installBadge}
-          </div>
-          <div class="muted">Binary: <code>${esc(t.binaryPath || "not detected")}</code></div>
-          <div class="muted">Protocols: ${esc((t.supportedProtocols || []).join(", "))}</div>
-          ${activeBlock}
-          <div class="card-actions">
-            <button type="button" class="btn sm primary" data-open-switch="${esc(t.id)}">
-              ${active ? "Change Static Profile" : "Apply Static Profile"}
-            </button>
-            ${
-              active
-                ? `<button type="button" class="btn sm danger" data-restore-switch="${esc(t.id)}">Restore Original</button>`
-                : ""
-            }
-          </div>
-        </article>`;
-    })
-    .join("");
+  cachedSubscriptionsLoaded = true;
+  cachedToolsData = toolsData;
+  renderTools(toolsData);
 }
 
-async function loadRunsAndUsage() {
-  const [runsData, usageData] = await Promise.all([
-    api("/api/runs?limit=50"),
-    api("/api/usage?limit=50"),
-  ]);
-  renderRunsTable("runs-table-body", runsData.runs, false);
-
+function renderUsageTable(usageData) {
+  if (!usageData) return;
   const usageBody = document.getElementById("usage-table-body");
   if (!usageData.records || usageData.records.length === 0) {
-    usageBody.innerHTML = `<tr><td colspan="8" class="muted">No usage records logged yet.</td></tr>`;
+    usageBody.innerHTML = `<tr><td colspan="8" class="muted">${esc(t("table.emptyUsage"))}</td></tr>`;
     return;
   }
   usageBody.innerHTML = usageData.records
@@ -372,34 +420,46 @@ async function loadRunsAndUsage() {
         <td>${esc(r.subscriptionId)}</td>
         <td><code>${esc(r.modelId)}</code></td>
         <td>${esc(r.protocol)}</td>
-        <td><span class="badge ${r.status === "ok" ? "ok" : "err"}">${esc(r.status)}</span></td>
-        <td>${fmtNumber(r.totalTokens)}${r.generatedImages ? ` · ${r.generatedImages} img` : ""}</td>
-        <td>${fmtDuration(r.latencyMs)}</td>
+        <td><span class="badge ${r.status === "ok" ? "ok" : "err"}">${esc(translateStatus(r.status))}</span></td>
+        <td>${esc(fmtNumber(r.totalTokens))}${r.generatedImages ? esc(t("table.imgSuffix", { count: r.generatedImages })) : ""}</td>
+        <td>${esc(fmtDuration(r.latencyMs))}</td>
       </tr>`
     )
     .join("");
 }
 
+async function loadRunsAndUsage() {
+  const [runsData, usageData] = await Promise.all([
+    api("/api/runs?limit=50"),
+    api("/api/usage?limit=50"),
+  ]);
+  cachedRunsData = runsData;
+  cachedUsageData = usageData;
+  renderRunsTable("runs-table-body", runsData.runs, false);
+  renderUsageTable(usageData);
+}
+
 function renderRunsTable(tbodyId, runs, compact) {
   const tbody = document.getElementById(tbodyId);
   if (!runs || runs.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="${compact ? 7 : 8}" class="muted">No agent runs recorded yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${compact ? 7 : 8}" class="muted">${esc(t("table.emptyRuns"))}</td></tr>`;
     return;
   }
 
   tbody.innerHTML = runs
     .map((r) => {
       const statusCls = r.status === "succeeded" ? "ok" : r.status === "timed_out" ? "warn" : "err";
+      const statusText = translateStatus(r.status);
       if (compact) {
         return `
           <tr>
             <th><code>${esc(r.runId)}</code></th>
             <td>${esc(r.tool)}</td>
             <td>${esc(r.subscription)} / <code>${esc(r.model)}</code></td>
-            <td><span class="badge ${statusCls}">${esc(r.status)}</span></td>
-            <td>${fmtNumber(r.totalTokens)}</td>
-            <td>${fmtDuration(r.durationMs)}</td>
-            <td><button type="button" class="btn sm ghost" data-view-log="${esc(r.runId)}">Log</button></td>
+            <td><span class="badge ${statusCls}">${esc(statusText)}</span></td>
+            <td>${esc(fmtNumber(r.totalTokens))}</td>
+            <td>${esc(fmtDuration(r.durationMs))}</td>
+            <td><button type="button" class="btn sm ghost" data-view-log="${esc(r.runId)}">${esc(t("actions.log"))}</button></td>
           </tr>`;
       }
       return `
@@ -408,26 +468,34 @@ function renderRunsTable(tbodyId, runs, compact) {
           <td>${esc(fmtTime(r.timestamp))}</td>
           <td>${esc(r.tool)}</td>
           <td>${esc(r.subscription)} / <code>${esc(r.model)}</code></td>
-          <td><span class="badge ${statusCls}">${esc(r.status)}</span></td>
+          <td><span class="badge ${statusCls}">${esc(statusText)}</span></td>
           <td>${r.changedFiles?.length ? esc(r.changedFiles.join(", ")) : "-"}</td>
-          <td>${fmtNumber(r.totalTokens)}</td>
-          <td><button type="button" class="btn sm ghost" data-view-log="${esc(r.runId)}">View Log</button></td>
+          <td>${esc(fmtNumber(r.totalTokens))}</td>
+          <td><button type="button" class="btn sm ghost" data-view-log="${esc(r.runId)}">${esc(t("actions.viewLog"))}</button></td>
         </tr>`;
     })
     .join("");
 }
 
-async function loadSystem() {
-  const data = await api("/api/system");
+function renderSystem(data) {
+  if (!data) return;
   const items = [
-    ["LOA Version", `v${data.version}`],
-    ["Runtime", `Node ${data.nodeVersion} (${data.platform}/${data.arch})`],
-    ["Daemon Endpoint", data.baseUrl],
-    ["Streamable HTTP MCP", data.mcpHttpUrl],
-    ["Install Method", data.install.installMethod],
-    ["Upgrade Command", data.install.upgradeCommand],
-    ["macOS LaunchAgent", data.launchAgent.installed ? `Installed (${data.launchAgent.path})` : "Not installed (`loa daemon install-service`)"],
-    ["Daemon Uptime", `${data.uptimeSec}s (pid ${data.pid})`],
+    [t("system.kv.version"), `v${data.version}`],
+    [t("system.kv.runtime"), `Node ${data.nodeVersion} (${data.platform}/${data.arch})`],
+    [t("system.kv.daemonEndpoint"), data.baseUrl],
+    [t("system.kv.mcpHttp"), data.mcpHttpUrl],
+    [t("system.kv.installMethod"), data.install.installMethod],
+    [t("system.kv.upgradeCommand"), data.install.upgradeCommand],
+    [
+      t("system.kv.launchAgent"),
+      data.launchAgent.installed
+        ? t("system.kv.launchAgentInstalled", { path: data.launchAgent.path })
+        : t("system.kv.launchAgentNotInstalled"),
+    ],
+    [
+      t("system.kv.uptime"),
+      t("system.kv.uptimeValue", { sec: data.uptimeSec, pid: data.pid }),
+    ],
   ];
   document.getElementById("system-info-grid").innerHTML = items
     .map(
@@ -438,6 +506,12 @@ async function loadSystem() {
       </div>`
     )
     .join("");
+}
+
+async function loadSystem() {
+  const data = await api("/api/system");
+  cachedSystemData = data;
+  renderSystem(data);
 }
 
 async function refreshSection(section) {
@@ -453,6 +527,47 @@ async function refreshSection(section) {
   }
 }
 
+function renderRoutingResult(state) {
+  if (!state) return;
+  const resultBox = document.getElementById("routing-result");
+  if (state.error) {
+    resultBox.innerHTML = `<div class="card"><span class="badge err">${esc(t("routing.noRoute"))}</span><p class="muted">${esc(state.error)}</p></div>`;
+    return;
+  }
+
+  const cards = state.decision.candidates
+    .map((c, idx) => {
+      const badge =
+        idx === 0
+          ? `<span class="badge ok">${esc(t("routing.selectedPrimary"))}</span>`
+          : `<span class="badge">${esc(t("routing.failover", { index: idx }))}</span>`;
+      const proto = c.protocolPlan
+        ? c.protocolPlan.translated
+          ? t("routing.protoTranslated", {
+              client: c.protocolPlan.clientProtocol,
+              upstream: c.protocolPlan.upstreamProtocol,
+            })
+          : t("routing.protoDirect", { client: c.protocolPlan.clientProtocol })
+        : t("routing.direct");
+      return `
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title">${esc(c.displayName)} · <code>${esc(c.modelId)}</code></h3>
+              <div class="card-id">${esc(t("routing.protocolMeta", { subId: c.subscriptionId, proto }))}</div>
+            </div>
+            <div class="inline-actions">
+              <span class="badge accent">${esc(t("routing.score", { score: c.score }))}</span>
+              ${badge}
+            </div>
+          </div>
+          <div class="muted">${esc(c.reasons.join(" · "))}</div>
+        </article>`;
+    })
+    .join("");
+  resultBox.innerHTML = cards;
+}
+
 async function evaluateRouting() {
   const form = document.getElementById("routing-form");
   const fd = new FormData(form);
@@ -465,38 +580,80 @@ async function evaluateRouting() {
   if (tool) params.set("tool", tool);
   if (fd.get("refresh")) params.set("refresh", "1");
 
-  const resultBox = document.getElementById("routing-result");
   try {
     const decision = await api(`/api/route?${params.toString()}`);
-    const cards = decision.candidates
-      .map((c, idx) => {
-        const badge = idx === 0 ? `<span class="badge ok">Selected Primary</span>` : `<span class="badge">Failover #${idx}</span>`;
-        const proto = c.protocolPlan
-          ? c.protocolPlan.translated
-            ? `${c.protocolPlan.clientProtocol} → ${c.protocolPlan.upstreamProtocol} (translated)`
-            : `${c.protocolPlan.clientProtocol} (direct)`
-          : "direct";
-        return `
-          <article class="card">
-            <div class="card-head">
-              <div>
-                <h3 class="card-title">${esc(c.displayName)} · <code>${esc(c.modelId)}</code></h3>
-                <div class="card-id">${esc(c.subscriptionId)} · protocol: ${esc(proto)}</div>
-              </div>
-              <div class="inline-actions">
-                <span class="badge accent">Score ${c.score}</span>
-                ${badge}
-              </div>
-            </div>
-            <div class="muted">${esc(c.reasons.join(" · "))}</div>
-          </article>`;
-      })
-      .join("");
-    resultBox.innerHTML = cards;
+    cachedRoutingState = { decision };
+    renderRoutingResult(cachedRoutingState);
   } catch (err) {
-    resultBox.innerHTML = `<div class="card"><span class="badge err">No Route</span><p class="muted">${esc(err.message)}</p></div>`;
+    cachedRoutingState = { error: err.message };
+    renderRoutingResult(cachedRoutingState);
   }
 }
+
+function renderDesktopStatusUI() {
+  if (!IS_TAURI || !cachedDesktopStatus) return;
+  const autoBtn = document.getElementById("btn-toggle-autostart");
+  const out = document.getElementById("desktop-controls-output");
+  if (autoBtn) {
+    if (cachedDesktopStatus.unavailable) {
+      autoBtn.textContent = t("system.autostartUnavailable");
+    } else {
+      autoBtn.textContent = t(
+        cachedDesktopStatus.autostartEnabled ? "system.autostartOn" : "system.autostartOff"
+      );
+    }
+  }
+  if (out && cachedDesktopStatus.cliSymlinkPath && !cachedDesktopStatus.customOutput) {
+    out.textContent = t("system.desktopStatusOutput", {
+      cliPath: cachedDesktopStatus.cliSymlinkPath,
+      mode: cachedDesktopStatus.sidecarMode,
+    });
+    out.hidden = false;
+  }
+}
+
+function rerenderLocalizedViews() {
+  updateSectionHeader(activeSection);
+  updateDaemonBadge();
+  renderOverview(cachedOverview);
+  renderSubscriptions();
+  renderTools(cachedToolsData);
+  if (cachedRunsData) {
+    renderRunsTable("runs-table-body", cachedRunsData.runs, false);
+  }
+  renderUsageTable(cachedUsageData);
+  renderSystem(cachedSystemData);
+  renderRoutingResult(cachedRoutingState);
+  renderDesktopStatusUI();
+
+  const subDialog = document.getElementById("sub-dialog");
+  if (subDialog?.open) {
+    document.getElementById("sub-dialog-title").textContent = activeSubDialogEditId
+      ? t("dialog.sub.editTitle", { id: activeSubDialogEditId })
+      : t("dialog.sub.addTitle");
+  }
+  const switchDialog = document.getElementById("switch-dialog");
+  if (switchDialog?.open && activeSwitchDialogTool) {
+    document.getElementById("switch-dialog-title").textContent = t("dialog.switch.titleForTool", {
+      tool: activeSwitchDialogTool,
+    });
+  }
+  const logDialog = document.getElementById("log-dialog");
+  if (logDialog?.open && activeLogDialogRunId) {
+    document.getElementById("log-dialog-title").textContent = t("dialog.log.titleForRun", {
+      runId: activeLogDialogRunId,
+    });
+  }
+}
+
+// Language switcher wiring
+document.getElementById("lang-select")?.addEventListener("change", (e) => {
+  setLocale(e.target.value);
+});
+
+onLocaleChange(() => {
+  rerenderLocalizedViews();
+});
 
 // Event wiring
 document.getElementById("btn-refresh-all").addEventListener("click", () => {
@@ -506,7 +663,7 @@ document.getElementById("btn-refresh-all").addEventListener("click", () => {
 document.getElementById("btn-refresh-quotas").addEventListener("click", async () => {
   try {
     await loadOverview(true);
-    showToast("Live official quotas refreshed.");
+    showToast(t("toast.quotasRefreshed"));
   } catch (err) {
     showToast(err.message, "err");
   }
@@ -535,7 +692,7 @@ document.getElementById("secret-form").addEventListener("submit", async (e) => {
       }),
     });
     document.getElementById("secret-dialog").close();
-    showToast(`Stored secret in Keychain: ${res.secretRef}`);
+    showToast(t("toast.secretStored", { secretRef: res.secretRef }));
     await loadSubscriptions();
   } catch (err) {
     showToast(err.message, "err");
@@ -546,7 +703,8 @@ document.getElementById("btn-open-sub-modal").addEventListener("click", () => {
   const form = document.getElementById("sub-form");
   form.reset();
   form.elements["id"].readOnly = false;
-  document.getElementById("sub-dialog-title").textContent = "Add Subscription";
+  activeSubDialogEditId = null;
+  document.getElementById("sub-dialog-title").textContent = t("dialog.sub.addTitle");
   document.getElementById("sub-dialog").showModal();
 });
 
@@ -584,7 +742,7 @@ document.getElementById("sub-form").addEventListener("submit", async (e) => {
       body: JSON.stringify(payload),
     });
     document.getElementById("sub-dialog").close();
-    showToast(`Saved subscription "${id}".`);
+    showToast(t("toast.subSaved", { id }));
     await loadSubscriptions();
   } catch (err) {
     showToast(err.message, "err");
@@ -603,7 +761,7 @@ document.getElementById("subscriptions-list").addEventListener("click", async (e
         method: "PUT",
         body: JSON.stringify(clean),
       });
-      showToast(`${toggleId} is now ${clean.enabled ? "enabled" : "disabled"}.`);
+      showToast(t(clean.enabled ? "toast.subEnabled" : "toast.subDisabled", { id: toggleId }));
       await loadSubscriptions();
     } catch (err) {
       showToast(err.message, "err");
@@ -626,7 +784,10 @@ document.getElementById("subscriptions-list").addEventListener("click", async (e
     form.elements["endpoint_image_gen"].value = sub.endpoints.image_gen || "";
     form.elements["quota_source"].value = sub.quota.source;
     form.elements["models_json"].value = JSON.stringify(sub.models, null, 2);
-    document.getElementById("sub-dialog-title").textContent = `Edit Subscription: ${sub.id}`;
+    activeSubDialogEditId = sub.id;
+    document.getElementById("sub-dialog-title").textContent = t("dialog.sub.editTitle", {
+      id: sub.id,
+    });
     document.getElementById("sub-dialog").showModal();
     return;
   }
@@ -635,7 +796,7 @@ document.getElementById("subscriptions-list").addEventListener("click", async (e
   if (deleteId) {
     try {
       await api(`/api/subscriptions/${encodeURIComponent(deleteId)}`, { method: "DELETE" });
-      showToast(`Deleted subscription "${deleteId}".`);
+      showToast(t("toast.subDeleted", { id: deleteId }));
       await loadSubscriptions();
     } catch (err) {
       showToast(err.message, "err");
@@ -672,7 +833,10 @@ document.getElementById("tools-list").addEventListener("click", async (e) => {
     if (enabledSubs[0]) {
       populateSwitchModels(enabledSubs[0].id);
     }
-    document.getElementById("switch-dialog-title").textContent = `Apply Static Profile: ${switchTool}`;
+    activeSwitchDialogTool = switchTool;
+    document.getElementById("switch-dialog-title").textContent = t("dialog.switch.titleForTool", {
+      tool: switchTool,
+    });
     document.getElementById("switch-dialog").showModal();
     return;
   }
@@ -681,7 +845,7 @@ document.getElementById("tools-list").addEventListener("click", async (e) => {
   if (restoreTool) {
     try {
       await api(`/api/tools/${encodeURIComponent(restoreTool)}/static-profile`, { method: "DELETE" });
-      showToast(`Restored original config for "${restoreTool}".`);
+      showToast(t("toast.profileRestored", { tool: restoreTool }));
       await loadTools();
     } catch (err) {
       showToast(err.message, "err");
@@ -703,7 +867,11 @@ document.getElementById("switch-form").addEventListener("submit", async (e) => {
       }),
     });
     document.getElementById("switch-dialog").close();
-    showToast(res.warning ? `Applied to ${toolId}. Note: ${res.warning}` : `Static profile applied to ${toolId}.`);
+    showToast(
+      res.warning
+        ? t("toast.profileAppliedWarning", { tool: toolId, warning: res.warning })
+        : t("toast.profileApplied", { tool: toolId })
+    );
     await loadTools();
   } catch (err) {
     showToast(err.message, "err");
@@ -716,7 +884,8 @@ document.addEventListener("click", async (e) => {
   if (!runId) return;
   try {
     const data = await api(`/api/runs/${encodeURIComponent(runId)}/log`);
-    document.getElementById("log-dialog-title").textContent = `Run Log: ${runId}`;
+    activeLogDialogRunId = runId;
+    document.getElementById("log-dialog-title").textContent = t("dialog.log.titleForRun", { runId });
     document.getElementById("log-dialog-meta").textContent = data.logPath;
     document.getElementById("log-dialog-content").textContent = data.content;
     document.getElementById("log-dialog").showModal();
@@ -740,7 +909,12 @@ document.getElementById("sync-primary-form").addEventListener("submit", async (e
     });
     out.textContent = JSON.stringify(data.result, null, 2);
     out.hidden = false;
-    showToast(`Synced LOA into ${data.result.target} (${data.result.transport}).`);
+    showToast(
+      t("toast.primarySynced", {
+        target: data.result.target,
+        transport: data.result.transport,
+      })
+    );
   } catch (err) {
     showToast(err.message, "err");
   }
@@ -753,11 +927,16 @@ document.getElementById("btn-check-update").addEventListener("click", async () =
     box.textContent = JSON.stringify(res, null, 2);
     box.hidden = false;
     if (res.updateAvailable) {
-      showToast(`New version v${res.latestVersion} available! Run: ${res.upgradeCommand}`);
+      showToast(
+        t("toast.updateAvailable", {
+          version: res.latestVersion,
+          cmd: res.upgradeCommand,
+        })
+      );
     } else if (res.error) {
-      showToast(`Update check note: ${res.error}`, "err");
+      showToast(t("toast.updateNote", { error: res.error }), "err");
     } else {
-      showToast(`LOA v${res.currentVersion} is up to date.`);
+      showToast(t("toast.upToDate", { version: res.currentVersion }));
     }
   } catch (err) {
     showToast(err.message, "err");
@@ -779,13 +958,17 @@ async function initDesktopPanel() {
     try {
       const st = await tauriInvoke("get_desktop_status");
       autostartEnabled = Boolean(st.autostartEnabled);
-      autoBtn.textContent = `Launch at Login: ${autostartEnabled ? "ON" : "OFF"}`;
-      if (st.cliSymlinkPath) {
-        out.textContent = `Bundled CLI: ${st.cliSymlinkPath}\nSidecar mode: ${st.sidecarMode}`;
-        out.hidden = false;
-      }
+      cachedDesktopStatus = {
+        autostartEnabled,
+        cliSymlinkPath: st.cliSymlinkPath || null,
+        sidecarMode: st.sidecarMode || "",
+        unavailable: false,
+        customOutput: false,
+      };
+      renderDesktopStatusUI();
     } catch {
-      autoBtn.textContent = "Launch at Login: Unavailable";
+      cachedDesktopStatus = { unavailable: true, autostartEnabled: false };
+      renderDesktopStatusUI();
     }
   }
   await refreshDesktopStatus();
@@ -793,9 +976,10 @@ async function initDesktopPanel() {
   document.getElementById("btn-install-cli")?.addEventListener("click", async () => {
     try {
       const res = await tauriInvoke("install_cli_symlink");
+      if (cachedDesktopStatus) cachedDesktopStatus.customOutput = true;
       out.textContent = res.message || JSON.stringify(res, null, 2);
       out.hidden = false;
-      showToast(`Installed \`loa\` CLI at ${res.linkPath}`);
+      showToast(t("toast.cliInstalled", { path: res.linkPath }));
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -806,7 +990,7 @@ async function initDesktopPanel() {
       const next = !autostartEnabled;
       await tauriInvoke("set_autostart_enabled", { enabled: next });
       await refreshDesktopStatus();
-      showToast(`Launch at Login ${next ? "enabled" : "disabled"}.`);
+      showToast(t(next ? "toast.autostartEnabled" : "toast.autostartDisabled"));
     } catch (err) {
       showToast(String(err), "err");
     }
@@ -822,14 +1006,15 @@ async function initDesktopPanel() {
 
   document.getElementById("btn-desktop-update")?.addEventListener("click", async () => {
     try {
-      showToast("Checking GitHub Releases for desktop updates...");
+      showToast(t("toast.checkingDesktopUpdate"));
       const res = await tauriInvoke("check_desktop_update");
+      if (cachedDesktopStatus) cachedDesktopStatus.customOutput = true;
       out.textContent = JSON.stringify(res, null, 2);
       out.hidden = false;
       if (res.updateAvailable) {
-        showToast(`Update v${res.version} ready! Re-click or restart to apply.`);
+        showToast(t("toast.desktopUpdateReady", { version: res.version }));
       } else {
-        showToast(res.message || "LOA Desktop is up to date.");
+        showToast(res.message || t("toast.desktopUpToDate"));
       }
     } catch (err) {
       showToast(String(err), "err");
@@ -838,6 +1023,8 @@ async function initDesktopPanel() {
 }
 
 async function bootApp() {
+  initI18n();
+  updateSectionHeader(activeSection);
   void initDesktopPanel();
   // When launched inside Tauri, wait briefly if the background Sidecar is still binding port 4318
   for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -846,7 +1033,9 @@ async function bootApp() {
       return;
     } catch {
       if (!IS_TAURI || attempt === 19) {
-        showToast("Waiting for LOA daemon (127.0.0.1:4318)...", "err");
+        daemonOnline = false;
+        updateDaemonBadge();
+        showToast(t("toast.waitingDaemon"), "err");
         return;
       }
       await new Promise((r) => setTimeout(r, 250));

@@ -61,11 +61,19 @@ await fsp.writeFile(cjsEntry, cjsSrc, "utf8");
 // 2. Embed local Web Control Panel UI files as native Node SEA assets
 const uiDir = path.join(ROOT, "packages", "daemon", "ui");
 const assets = {};
-for (const file of ["index.html", "styles.css", "app.js"]) {
-  const fullPath = path.join(uiDir, file);
-  if (fs.existsSync(fullPath)) {
-    assets[`ui/${file}`] = fullPath;
+function collectUiAssets(dir, prefix = "") {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      collectUiAssets(fullPath, relPath);
+    } else if (entry.isFile()) {
+      assets[`ui/${relPath}`] = fullPath;
+    }
   }
+}
+if (fs.existsSync(uiDir)) {
+  collectUiAssets(uiDir);
 }
 
 const seaBlob = path.join(SEA_WORK_DIR, "sea-prep.blob");

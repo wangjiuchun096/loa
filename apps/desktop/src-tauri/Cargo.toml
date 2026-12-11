@@ -1,6 +1,6 @@
 [package]
 name = "loa-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "LOA (Leader of AI) — macOS Local AI Asset Control Plane"
 authors = ["LOA"]
 edition = "2021"

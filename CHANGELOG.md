@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
+### Added
+- **Multi-Language Control Panel (i18n)**:
+  - Added a built-in internationalization system (`packages/daemon/ui/i18n.js`) for the Local Web Control Panel and macOS Desktop App, defaulting to **English (`en`)** with instant switching to **Simplified Chinese (`zh-CN`)** and **Traditional Chinese (`zh-TW`)**.
+  - Added a topbar language selector (`#lang-select`) with `localStorage` persistence, automatic `<html lang>` / `document.title` synchronization, locale-aware number/date formatting, and zero-latency live re-rendering across all views and native dialogs.
+  - Updated standalone Node SEA sidecar bundling (`scripts/build-sidecar.mjs`) to recursively embed all UI static assets automatically.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
