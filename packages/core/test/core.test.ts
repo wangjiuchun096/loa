@@ -17,7 +17,7 @@ import {
 } from "../src/index.js";
 
 describe("@loa-ai/core", () => {
-  it("loads and validates the default generated config YAML", async () => {
+  it("loads and validates the default generated config YAML with empty subscriptions", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "loa-core-test-"));
     const cfgPath = path.join(tmpDir, "config.yaml");
     try {
@@ -25,21 +25,69 @@ describe("@loa-ai/core", () => {
       const { config } = await loadConfig(cfgPath);
 
       expect(config.version).toBe(1);
-      expect(config.subscriptions["minimax-token-plan"]).toBeDefined();
-      expect(config.subscriptions["volc-agent-plan"]).toBeDefined();
+      expect(Object.keys(config.subscriptions)).toEqual([]);
+      expect(config.primary_tool.mcp_config_path).toBe("~/.gemini/config/mcp_config.json");
 
-      const mmSub = config.subscriptions["minimax-token-plan"]!;
+      const sample = LoaConfigSchema.parse({
+        version: 1,
+        subscriptions: {
+          "minimax-token-plan": {
+            display_name: "MiniMax Token Plan",
+            provider_type: "minimax",
+            auth: { secret_ref: "keychain:loa/minimax-token-plan" },
+            endpoints: {
+              anthropic: "https://api.minimaxi.com/anthropic",
+              openai: "https://api.minimaxi.com/v1",
+            },
+            models: [
+              {
+                id: "MiniMax-M3",
+                alias: "minimax-m3",
+                capabilities: ["text", "coding"],
+                preferred_protocol: "anthropic",
+                context_window: 200000,
+              },
+            ],
+          },
+          "volc-agent-plan": {
+            display_name: "火山引擎 Agent Plan",
+            provider_type: "volcengine_ark",
+            auth: { secret_ref: "keychain:loa/volc-agent-plan" },
+            endpoints: {
+              anthropic: "https://ark.cn-beijing.volces.com/api/plan",
+              openai: "https://ark.cn-beijing.volces.com/api/plan/v3",
+              image_gen: "https://ark.cn-beijing.volces.com/api/plan/v3/images/generations",
+            },
+            models: [
+              {
+                id: "doubao-seed-2.1-pro",
+                alias: "doubao-code",
+                capabilities: ["text", "coding"],
+                preferred_protocol: "openai",
+                context_window: 256000,
+              },
+              {
+                id: "doubao-seedream-5.0-pro",
+                alias: "seedream-5",
+                capabilities: ["image_gen"],
+                preferred_protocol: "volc_image",
+              },
+            ],
+          },
+        },
+      });
+
+      const mmSub = sample.subscriptions["minimax-token-plan"]!;
       expect(resolveModel(mmSub, "minimax-m3")?.id).toBe("MiniMax-M3");
       expect(negotiateWireProtocol(mmSub, mmSub.models[0]!, ["openai", "anthropic"], "openai")).toBe(
         "anthropic"
       );
 
-      const volcSub = config.subscriptions["volc-agent-plan"]!;
+      const volcSub = sample.subscriptions["volc-agent-plan"]!;
       expect(resolveModel(volcSub, "seedream-5")?.id).toBe("doubao-seedream-5.0-pro");
       expect(
         negotiateWireProtocol(volcSub, volcSub.models[0]!, ["openai", "anthropic"], "anthropic")
       ).toBe("openai");
-      expect(config.primary_tool.mcp_config_path).toBe("~/.gemini/config/mcp_config.json");
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

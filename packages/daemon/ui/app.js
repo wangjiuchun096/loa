@@ -1,4 +1,4 @@
-import { getIntlLocale, initI18n, onLocaleChange, setLocale, t } from "./i18n.js";
+import { getIntlLocale, getLocale, initI18n, onLocaleChange, setLocale, t } from "./i18n.js";
 
 const SECTION_KEYS = {
   home: ["section.home.title", "section.home.subtitle"],
@@ -103,12 +103,56 @@ const PLAN_PRESETS = {
 
 const ALL_CAPABILITIES = ["coding", "text", "image_gen", "web_search", "video_gen"];
 const ALL_PROTOCOLS = ["openai", "anthropic", "volc_image", "web_search"];
-const PRIMARY_AVATARS = {
-  antigravity: "AG",
-  cursor: "CU",
-  "claude-code": "CC",
-  "claude-desktop": "CD",
-};
+
+function renderPrimaryToolIcon(toolId) {
+  switch (toolId) {
+    case "antigravity":
+      return `
+        <span class="tool-brand-icon brand-antigravity" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3L4.5 20h3.3l1.7-4h5l1.7 4h3.3L12 3z"></path>
+            <path d="M10.4 13L12 9.2l1.6 3.8h-3.2z"></path>
+          </svg>
+        </span>`;
+    case "cursor":
+      return `
+        <span class="tool-brand-icon brand-cursor" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2.8 20 7.4 20 16.6 12 21.2 4 16.6 4 7.4"></polygon>
+            <path d="M12 2.8v9.2l8-4.6"></path>
+            <path d="M12 12l-8-4.6"></path>
+            <path d="M12 12v9.2"></path>
+          </svg>
+        </span>`;
+    case "claude-code":
+      return `
+        <span class="tool-brand-icon brand-claude-code" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="5 16 10 11 5 6"></polyline>
+            <line x1="12" y1="18" x2="19" y2="18"></line>
+            <circle cx="17.5" cy="7.5" r="2"></circle>
+          </svg>
+        </span>`;
+    case "claude-desktop":
+      return `
+        <span class="tool-brand-icon brand-claude-desktop" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="3.5" x2="12" y2="20.5"></line>
+            <line x1="3.5" y1="12" x2="20.5" y2="12"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+          </svg>
+        </span>`;
+    default:
+      return `
+        <span class="tool-brand-icon brand-none" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+          </svg>
+        </span>`;
+  }
+}
 
 let cachedOverview = null;
 let cachedPlans = [];
@@ -297,6 +341,10 @@ function updateSectionHeader(section = activeSection) {
   const [titleKey, subtitleKey] = SECTION_KEYS[section] || [];
   document.getElementById("page-title").textContent = titleKey ? t(titleKey) : "LOA";
   document.getElementById("page-subtitle").textContent = subtitleKey ? t(subtitleKey) : "";
+  const refreshBtn = document.getElementById("btn-refresh-all");
+  if (refreshBtn) {
+    refreshBtn.hidden = section !== "activity" && section !== "primary" && section !== "cli";
+  }
   const syncBtn = document.getElementById("btn-sync-quotas");
   if (syncBtn) {
     syncBtn.hidden = section !== "home" && section !== "plans";
@@ -339,6 +387,7 @@ function installDialogLightDismissFallback() {
 
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.addEventListener("close", () => {
+    closeActiveSelectMenu(false);
     dialog.returnValue = "";
     setDialogError(dialog.id, "");
     if (dialog.id === "confirm-dialog") {
@@ -349,6 +398,341 @@ for (const dialog of document.querySelectorAll("dialog")) {
     }
   });
 }
+
+// ---------- CUSTOM BEAUTIFIED SELECT COMPONENT ----------
+
+let activeSelectState = null;
+
+function createChevronSvg() {
+  return `
+    <svg class="select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="6 9 12 15 18 9"></polyline>
+    </svg>`;
+}
+
+function createCheckSvg() {
+  return `
+    <svg class="select-option-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="20 6 9 17 4 12"></polyline>
+    </svg>`;
+}
+
+function positionSelectMenu(trigger, menu) {
+  const rect = trigger.getBoundingClientRect();
+  const margin = 10;
+  const gap = 6;
+  const maxWidth = Math.min(440, window.innerWidth - margin * 2);
+  menu.style.minWidth = `${Math.min(rect.width, maxWidth)}px`;
+  menu.style.maxWidth = `${maxWidth}px`;
+
+  const menuRect = menu.getBoundingClientRect();
+  const menuHeight = menuRect.height || 200;
+  const menuWidth = menuRect.width || rect.width;
+
+  const spaceBelow = window.innerHeight - rect.bottom - margin;
+  const spaceAbove = rect.top - margin;
+  let top = rect.bottom + gap;
+  if (spaceBelow < menuHeight + gap && spaceAbove > spaceBelow) {
+    top = Math.max(margin, rect.top - menuHeight - gap);
+  } else {
+    top = Math.min(rect.bottom + gap, Math.max(margin, window.innerHeight - menuHeight - margin));
+  }
+
+  let left = rect.left;
+  if (left + menuWidth > window.innerWidth - margin) {
+    left = window.innerWidth - menuWidth - margin;
+  }
+  left = Math.max(margin, left);
+
+  menu.style.top = `${Math.round(top)}px`;
+  menu.style.left = `${Math.round(left)}px`;
+}
+
+function closeActiveSelectMenu(returnFocus = false) {
+  if (!activeSelectState) return;
+  const { trigger, menu } = activeSelectState;
+  activeSelectState = null;
+  trigger.setAttribute("aria-expanded", "false");
+  menu.classList.remove("open");
+  try {
+    if (typeof menu.hidePopover === "function" && menu.matches(":popover-open")) {
+      menu.hidePopover();
+    }
+  } catch {
+    // Ignore popover hide errors
+  }
+  menu.remove();
+  if (returnFocus) {
+    trigger.focus();
+  }
+}
+
+function syncCustomSelect(select) {
+  if (!select) return;
+  const wrapper = select.closest(".custom-select");
+  const trigger = wrapper?.querySelector(":scope > .select-trigger");
+  if (!trigger) return;
+  const labelEl = trigger.querySelector(".select-trigger-label");
+  const selectedOpt =
+    select.selectedOptions?.[0] ||
+    Array.from(select.options).find((opt) => opt.value === select.value) ||
+    select.options[0];
+  if (labelEl) {
+    labelEl.textContent = selectedOpt ? selectedOpt.textContent.trim() : t("select.empty");
+  }
+  trigger.disabled = select.disabled || select.options.length === 0;
+  const ariaLabel = select.getAttribute("aria-label");
+  if (ariaLabel) {
+    trigger.setAttribute("aria-label", ariaLabel);
+  }
+}
+
+function openCustomSelectMenu(select, trigger) {
+  if (select.disabled) return;
+  if (activeSelectState?.select === select) {
+    closeActiveSelectMenu(true);
+    return;
+  }
+  closeActiveSelectMenu(false);
+
+  const menu = document.createElement("div");
+  menu.className = "select-popover";
+  menu.setAttribute("role", "listbox");
+  const supportsPopover = typeof menu.showPopover === "function";
+  if (supportsPopover) {
+    menu.setAttribute("popover", "manual");
+  }
+
+  const options = Array.from(select.options);
+  let highlightedIndex = Math.max(
+    0,
+    options.findIndex((o) => o.value === select.value && !o.disabled)
+  );
+
+  if (options.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "select-empty";
+    empty.textContent = t("select.empty");
+    menu.appendChild(empty);
+  } else {
+    options.forEach((opt, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "select-option";
+      btn.setAttribute("role", "option");
+      const isSelected = opt.value === select.value;
+      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+      btn.dataset.optionIndex = String(idx);
+      btn.disabled = opt.disabled;
+      btn.innerHTML = `<span class="select-option-label">${esc(opt.textContent.trim())}</span>${createCheckSvg()}`;
+      if (idx === highlightedIndex) {
+        btn.classList.add("highlighted");
+      }
+      btn.addEventListener("pointerenter", () => {
+        if (opt.disabled) return;
+        setHighlight(idx);
+      });
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (opt.disabled) return;
+        const changed = select.value !== opt.value;
+        select.value = opt.value;
+        syncCustomSelect(select);
+        closeActiveSelectMenu(true);
+        if (changed) {
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      });
+      menu.appendChild(btn);
+    });
+  }
+
+  function setHighlight(nextIdx) {
+    const btns = Array.from(menu.querySelectorAll(".select-option"));
+    if (btns.length === 0) return;
+    highlightedIndex = nextIdx;
+    btns.forEach((b, i) => b.classList.toggle("highlighted", i === highlightedIndex));
+    btns[highlightedIndex]?.scrollIntoView({ block: "nearest" });
+  }
+
+  function moveHighlight(delta) {
+    if (options.length === 0) return;
+    let idx = highlightedIndex;
+    for (let step = 0; step < options.length; step += 1) {
+      idx = (idx + delta + options.length) % options.length;
+      if (!options[idx].disabled) {
+        setHighlight(idx);
+        return;
+      }
+    }
+  }
+
+  function commitHighlighted() {
+    const opt = options[highlightedIndex];
+    if (!opt || opt.disabled) return;
+    const changed = select.value !== opt.value;
+    select.value = opt.value;
+    syncCustomSelect(select);
+    closeActiveSelectMenu(true);
+    if (changed) {
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+
+  const host = select.closest("dialog") || document.body;
+  host.appendChild(menu);
+  if (supportsPopover) {
+    try {
+      menu.showPopover();
+    } catch {
+      // Fallback to fixed positioning
+    }
+  }
+  positionSelectMenu(trigger, menu);
+  requestAnimationFrame(() => {
+    if (activeSelectState?.menu === menu) {
+      positionSelectMenu(trigger, menu);
+      menu.classList.add("open");
+      const activeEl = menu.querySelector('.select-option[aria-selected="true"]');
+      activeEl?.scrollIntoView({ block: "nearest" });
+    }
+  });
+
+  trigger.setAttribute("aria-expanded", "true");
+  activeSelectState = {
+    select,
+    trigger,
+    menu,
+    moveHighlight,
+    setHighlight,
+    commitHighlighted,
+    optionsCount: options.length,
+  };
+}
+
+function enhanceSelect(select) {
+  if (!select || select.dataset.enhancedSelect === "1") {
+    syncCustomSelect(select);
+    return;
+  }
+  select.dataset.enhancedSelect = "1";
+  select.classList.add("custom-select-native");
+  select.tabIndex = -1;
+  select.setAttribute("aria-hidden", "true");
+
+  const wrapper = document.createElement("div");
+  wrapper.className = "custom-select";
+  select.parentNode.insertBefore(wrapper, select);
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "select-trigger";
+  trigger.setAttribute("role", "combobox");
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.innerHTML = `<span class="select-trigger-label"></span>${createChevronSvg()}`;
+  wrapper.appendChild(trigger);
+  wrapper.appendChild(select);
+
+  trigger.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openCustomSelectMenu(select, trigger);
+  });
+
+  select.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+  });
+
+  select.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openCustomSelectMenu(select, trigger);
+  });
+
+  trigger.addEventListener("keydown", (e) => {
+    const isOpen = activeSelectState?.select === select;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!isOpen) openCustomSelectMenu(select, trigger);
+      else activeSelectState.moveHighlight(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!isOpen) openCustomSelectMenu(select, trigger);
+      else activeSelectState.moveHighlight(-1);
+    } else if (e.key === "Home" && isOpen) {
+      e.preventDefault();
+      activeSelectState.setHighlight(0);
+    } else if (e.key === "End" && isOpen) {
+      e.preventDefault();
+      activeSelectState.setHighlight(Math.max(0, activeSelectState.optionsCount - 1));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (isOpen) activeSelectState.commitHighlighted();
+      else openCustomSelectMenu(select, trigger);
+    } else if (e.key === "Escape" && isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeActiveSelectMenu(true);
+    } else if (e.key === "Tab" && isOpen) {
+      closeActiveSelectMenu(false);
+    }
+  });
+
+  select.addEventListener("focus", () => {
+    trigger.focus();
+  });
+
+  select.addEventListener("change", () => {
+    syncCustomSelect(select);
+  });
+
+  syncCustomSelect(select);
+}
+
+function syncAllCustomSelects(root = document) {
+  for (const select of root.querySelectorAll("select")) {
+    enhanceSelect(select);
+  }
+}
+
+document.addEventListener("pointerdown", (e) => {
+  if (!activeSelectState) return;
+  const target = e.target;
+  if (activeSelectState.menu.contains(target) || activeSelectState.trigger.contains(target)) {
+    return;
+  }
+  closeActiveSelectMenu(false);
+});
+
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key === "Escape" && activeSelectState) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeActiveSelectMenu(true);
+    }
+  },
+  true
+);
+
+window.addEventListener("resize", () => {
+  if (activeSelectState) {
+    positionSelectMenu(activeSelectState.trigger, activeSelectState.menu);
+  }
+});
+
+window.addEventListener(
+  "scroll",
+  (e) => {
+    if (!activeSelectState) return;
+    if (activeSelectState.menu.contains(e.target)) return;
+    closeActiveSelectMenu(false);
+  },
+  true
+);
 
 function switchSection(section) {
   if (!SECTION_KEYS[section]) return;
@@ -555,37 +939,56 @@ function renderHome(data) {
   renderOnboarding(data);
 
   const quotas = data.quotas || [];
-  const readyPlansCount = quotas.filter((q) => q.enabled !== false && q.secretStatus?.available).length;
-  const missingKeyCount = quotas.filter((q) => q.enabled !== false && !q.secretStatus?.available).length;
-  const connectedPrimaryCount = (data.primaryTools || []).filter((p) => p.mcpSynced).length;
+  const enabledPlansCount = quotas.filter((q) => q.enabled !== false).length;
+  const pausedPlansCount = Math.max(0, quotas.length - enabledPlansCount);
   const installedCliCount = (data.tools || []).filter((tool) => tool.installed).length;
+  const connectedPrimary = (data.primaryTools || []).filter((p) => p.mcpSynced);
+  const activePrimary =
+    connectedPrimary.find((p) => p.id === data.primaryTool?.name) || connectedPrimary[0] || null;
+  const activePrimaryName = activePrimary
+    ? t(`primary.client.${activePrimary.id}.name`)
+    : t("home.kpi.primaryToolNone");
+  const primarySub = !activePrimary
+    ? t("home.kpi.primaryToolNoneSub")
+    : connectedPrimary.length > 1
+      ? t("home.kpi.primaryToolMoreSub", { count: connectedPrimary.length - 1 })
+      : t("home.kpi.primaryToolConnectedSub");
 
   const kpis = [
     {
-      label: t("home.kpi.readyPlans"),
-      value: `${readyPlansCount} / ${quotas.length}`,
-      sub: t("home.kpi.readyPlansSub", { total: quotas.length, missing: missingKeyCount }),
+      label: t("home.kpi.availablePlans"),
+      valueHtml: esc(fmtNumber(enabledPlansCount)),
+      sub:
+        pausedPlansCount > 0
+          ? t("home.kpi.availablePlansSubPaused", {
+              total: quotas.length,
+              paused: pausedPlansCount,
+            })
+          : t("home.kpi.availablePlansSub"),
     },
     {
-      label: t("home.kpi.connectedApps"),
-      value: `${connectedPrimaryCount} / ${(data.primaryTools || []).length || 4}`,
-      sub: t("home.kpi.connectedAppsSub", { cliCount: installedCliCount }),
+      label: t("home.kpi.cliTools"),
+      valueHtml: esc(fmtNumber(installedCliCount)),
+      sub:
+        installedCliCount > 0
+          ? t("home.kpi.cliToolsSubReady")
+          : t("home.kpi.cliToolsSubEmpty"),
     },
     {
-      label: t("home.kpi.totalTokens"),
-      value: fmtNumber(data.totals.totalTokens),
-      sub: t("home.kpi.totalTokensSub", {
-        input: fmtNumber(data.totals.inputTokens),
-        output: fmtNumber(data.totals.outputTokens),
-      }),
+      label: t("home.kpi.primaryTool"),
+      valueHtml: `
+        <span class="kpi-primary-value ${activePrimary ? "" : "muted-value"}">
+          ${renderPrimaryToolIcon(activePrimary?.id || null)}
+          <span class="kpi-primary-name">${esc(activePrimaryName)}</span>
+        </span>`,
+      sub: primarySub,
     },
     {
       label: t("home.kpi.totalCalls"),
-      value: fmtNumber(data.totals.requests),
+      valueHtml: esc(fmtNumber(data.totals.requests)),
       sub: t("home.kpi.totalCallsSub", {
         ok: fmtNumber(data.totals.succeeded),
         err: fmtNumber(data.totals.failed),
-        imgs: fmtNumber(data.totals.generatedImages),
       }),
     },
   ];
@@ -595,7 +998,7 @@ function renderHome(data) {
       (k) => `
       <div class="kpi-card">
         <div class="kpi-label">${esc(k.label)}</div>
-        <div class="kpi-value">${esc(k.value)}</div>
+        <div class="kpi-value">${k.valueHtml}</div>
         <div class="kpi-sub">${esc(k.sub)}</div>
       </div>`
     )
@@ -766,7 +1169,6 @@ function renderPrimaryTools(list = cachedPrimaryTools) {
     .map((item) => {
       const name = t(`primary.client.${item.id}.name`);
       const desc = t(`primary.client.${item.id}.desc`);
-      const avatar = PRIMARY_AVATARS[item.id] || "AI";
       const statusBadge = item.mcpSynced
         ? `<span class="badge ok">${esc(t("primary.statusConnected"))}</span>`
         : `<span class="badge">${esc(t("primary.statusNotConnected"))}</span>`;
@@ -783,11 +1185,24 @@ function renderPrimaryTools(list = cachedPrimaryTools) {
         tags.push(`<span class="badge ok">${esc(t("primary.skillReady"))}</span>`);
       }
 
+      const actionsHtml = item.mcpSynced
+        ? `
+          <button type="button" class="btn sm secondary" data-sync-primary="${esc(item.id)}" data-sync-mode="reconnect">
+            ${esc(t("primary.reconnectBtn"))}
+          </button>
+          <button type="button" class="btn sm danger" data-disconnect-primary="${esc(item.id)}">
+            ${esc(t("primary.disconnectBtn"))}
+          </button>`
+        : `
+          <button type="button" class="btn sm primary" data-sync-primary="${esc(item.id)}" data-sync-mode="connect">
+            ${esc(t("primary.connectBtn"))}
+          </button>`;
+
       return `
         <article class="card">
           <div class="card-head">
             <div class="card-title-row">
-              <div class="client-avatar ${item.mcpSynced ? "connected" : ""}" aria-hidden="true">${esc(avatar)}</div>
+              <div class="client-avatar" aria-hidden="true">${renderPrimaryToolIcon(item.id)}</div>
               <div>
                 <h3 class="card-title">${esc(name)}</h3>
                 ${tags.length ? `<div class="inline-actions" style="margin-top: 4px;">${tags.join("")}</div>` : ""}
@@ -799,11 +1214,7 @@ function renderPrimaryTools(list = cachedPrimaryTools) {
           <div class="card-meta-list">
             <div>${esc(t("primary.configLabel"))} <code>${esc(item.mcpConfigPath)}</code></div>
           </div>
-          <div class="card-actions">
-            <button type="button" class="btn sm ${item.mcpSynced ? "secondary" : "primary"}" data-sync-primary="${esc(item.id)}">
-              ${esc(item.mcpSynced ? t("primary.resyncBtn") : t("primary.connectBtn"))}
-            </button>
-          </div>
+          <div class="card-actions">${actionsHtml}</div>
         </article>`;
     })
     .join("");
@@ -1095,20 +1506,12 @@ function renderSettings(data = cachedSystemData) {
     [t("settings.kv.version"), `v${data.version}`],
     [t("settings.kv.status"), t(serviceOnline ? "service.online" : "service.offline")],
     [t("settings.kv.uptime"), t("settings.kv.uptimeValue", { sec: data.uptimeSec, pid: data.pid })],
-    [
-      t("settings.kv.launchAgent"),
-      data.launchAgent.installed
-        ? t("settings.kv.launchAgentInstalled", { path: data.launchAgent.path })
-        : t("settings.kv.launchAgentNotInstalled"),
-    ],
   ];
 
   const techItems = [
     [t("settings.kv.runtime"), `Node ${data.nodeVersion} (${data.platform}/${data.arch})`],
     [t("settings.kv.serviceUrl"), data.baseUrl],
     [t("settings.kv.mcpHttp"), data.mcpHttpUrl],
-    [t("settings.kv.installMethod"), data.install.installMethod],
-    [t("settings.kv.upgradeCommand"), data.install.upgradeCommand],
   ];
   if (cachedOverview?.configPath) {
     techItems.push([t("settings.kv.configPath"), cachedOverview.configPath]);
@@ -1188,6 +1591,7 @@ function renderModelRows() {
         </div>`;
     })
     .join("");
+  syncAllCustomSelects(container);
 }
 
 function readModelRowsFromDom() {
@@ -1279,6 +1683,7 @@ function applyPlanPreset(presetKey) {
   } else {
     renderModelRows();
   }
+  syncAllCustomSelects(form);
   setDialogError("plan-dialog", "");
 }
 
@@ -1316,26 +1721,22 @@ async function refreshSection(section) {
 function renderDesktopStatusUI() {
   if (!IS_TAURI || !cachedDesktopStatus) return;
   const autoBtn = document.getElementById("btn-toggle-autostart");
-  const out = document.getElementById("desktop-controls-output");
   if (autoBtn) {
     if (cachedDesktopStatus.unavailable) {
       autoBtn.textContent = t("settings.autostartUnavailable");
+      autoBtn.disabled = true;
     } else {
+      autoBtn.disabled = false;
       autoBtn.textContent = t(
         cachedDesktopStatus.autostartEnabled ? "settings.autostartOn" : "settings.autostartOff"
       );
+      autoBtn.className = cachedDesktopStatus.autostartEnabled ? "btn primary" : "btn secondary";
     }
-  }
-  if (out && cachedDesktopStatus.cliSymlinkPath && !cachedDesktopStatus.customOutput) {
-    out.textContent = t("settings.desktopStatusOutput", {
-      cliPath: cachedDesktopStatus.cliSymlinkPath,
-      mode: cachedDesktopStatus.sidecarMode,
-    });
-    out.hidden = false;
   }
 }
 
 function rerenderLocalizedViews() {
+  closeActiveSelectMenu(false);
   updateSectionHeader(activeSection);
   updateServiceBadge();
   renderHome(cachedOverview);
@@ -1349,6 +1750,7 @@ function rerenderLocalizedViews() {
   renderSettings(cachedSystemData);
   renderRoutingResult(cachedRoutingState);
   renderDesktopStatusUI();
+  syncAllCustomSelects();
 
   const planDialog = document.getElementById("plan-dialog");
   if (planDialog?.open) {
@@ -1358,6 +1760,12 @@ function rerenderLocalizedViews() {
     document.getElementById("plan-dialog-title").textContent = existing
       ? t("dialog.plan.editTitle", { name: existing.display_name })
       : t("dialog.plan.addTitle");
+    const apiKeyInput = document.getElementById("plan-api-key-input");
+    if (apiKeyInput) {
+      apiKeyInput.placeholder = t(
+        existing ? "dialog.plan.apiKeyPlaceholderEdit" : "dialog.plan.apiKeyPlaceholderAdd"
+      );
+    }
     if (!planJsonMode) {
       planEditorModels = readModelRowsFromDom();
       renderModelRows();
@@ -1444,13 +1852,186 @@ document.addEventListener("click", async (e) => {
   }
 });
 
+async function syncTrayLocale(locale = getLocale()) {
+  if (!IS_TAURI) return;
+  try {
+    await tauriInvoke("set_tray_locale", { locale });
+  } catch {
+    // Ignore when running outside native desktop shell
+  }
+}
+
+// ---------- ACCESSIBLE HOVER & CLICK INFO TOOLTIPS ----------
+
+function positionInfoTooltip(trigger, tip) {
+  const rect = trigger.getBoundingClientRect();
+  const margin = 12;
+  const gap = 8;
+  const tipRect = tip.getBoundingClientRect();
+  const tipW = tipRect.width || Math.min(350, window.innerWidth - margin * 2);
+  const tipH = tipRect.height || 180;
+
+  // Prefer right-aligned below the trigger so it never overflows the right edge
+  let left = rect.right - tipW;
+  if (left < margin) {
+    left = Math.max(margin, Math.min(rect.left, window.innerWidth - tipW - margin));
+  }
+  if (left + tipW > window.innerWidth - margin) {
+    left = Math.max(margin, window.innerWidth - tipW - margin);
+  }
+
+  let top = rect.bottom + gap;
+  if (top + tipH > window.innerHeight - margin && rect.top - tipH - gap >= margin) {
+    top = rect.top - tipH - gap;
+  }
+
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function initInfoTooltips() {
+  const probe = document.createElement("div");
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, "popover");
+  let supportsHint = false;
+  if (supportsPopover) {
+    probe.popover = "hint";
+    supportsHint = probe.popover === "hint";
+  }
+
+  if (supportsPopover && !supportsHint) {
+    document.addEventListener(
+      "beforetoggle",
+      (e) => {
+        const target = e.target;
+        if (
+          e.newState === "open" &&
+          target instanceof HTMLElement &&
+          target.getAttribute("popover") === "hint" &&
+          target.id &&
+          document.querySelector(`[popovertarget="${CSS.escape(target.id)}"]`)
+        ) {
+          target.popover = "auto";
+        }
+      },
+      true
+    );
+  }
+
+  document.addEventListener(
+    "toggle",
+    (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement) || !target.classList.contains("info-tooltip") || !target.id) {
+        return;
+      }
+      const isOpen = e.newState === "open";
+      const triggers = document.querySelectorAll(
+        `[interestfor="${CSS.escape(target.id)}"], [popovertarget="${CSS.escape(target.id)}"]`
+      );
+      for (const trigger of triggers) {
+        trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        if (isOpen) {
+          positionInfoTooltip(trigger, target);
+        }
+      }
+    },
+    true
+  );
+
+  const supportsInterest = "interestForElement" in HTMLButtonElement.prototype;
+  for (const trigger of document.querySelectorAll(".info-tip-trigger[interestfor]")) {
+    const tipId = trigger.getAttribute("interestfor");
+    const tip = tipId ? document.getElementById(tipId) : null;
+    if (!tip) continue;
+
+    let hideTimer = null;
+    const isTipOpen = () => {
+      if (supportsPopover) {
+        try {
+          return tip.matches(":popover-open");
+        } catch {
+          return false;
+        }
+      }
+      return !tip.hidden;
+    };
+
+    const showTip = () => {
+      clearTimeout(hideTimer);
+      if (supportsPopover) {
+        if (!supportsHint && tip.getAttribute("popover") === "hint") {
+          tip.popover = "auto";
+        }
+        if (!isTipOpen()) {
+          try {
+            tip.showPopover();
+          } catch {
+            // Ignore
+          }
+        }
+      } else {
+        tip.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+      }
+      positionInfoTooltip(trigger, tip);
+    };
+
+    const hideTip = () => {
+      clearTimeout(hideTimer);
+      if (supportsPopover) {
+        if (isTipOpen()) {
+          try {
+            tip.hidePopover();
+          } catch {
+            // Ignore
+          }
+        }
+      } else {
+        tip.hidden = true;
+        trigger.setAttribute("aria-expanded", "false");
+      }
+    };
+
+    const scheduleHide = () => {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        hideTip();
+      }, 150);
+    };
+
+    if (!supportsInterest) {
+      trigger.addEventListener("mouseenter", showTip);
+      trigger.addEventListener("mouseleave", scheduleHide);
+      trigger.addEventListener("focus", showTip);
+      trigger.addEventListener("blur", scheduleHide);
+      tip.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+      tip.addEventListener("mouseleave", scheduleHide);
+    }
+
+    trigger.addEventListener("click", (e) => {
+      if (!supportsPopover) {
+        e.preventDefault();
+        if (isTipOpen()) hideTip();
+        else showTip();
+      } else {
+        requestAnimationFrame(() => positionInfoTooltip(trigger, tip));
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      if (isTipOpen()) positionInfoTooltip(trigger, tip);
+    });
+  }
+}
+
 // Language switcher
 document.getElementById("lang-select")?.addEventListener("change", (e) => {
   setLocale(e.target.value);
 });
 
-onLocaleChange(() => {
+onLocaleChange((nextLocale) => {
   rerenderLocalizedViews();
+  void syncTrayLocale(nextLocale);
 });
 
 // Topbar actions
@@ -1502,6 +2083,11 @@ document.getElementById("btn-open-plan-modal").addEventListener("click", () => {
   const form = document.getElementById("plan-form");
   form.reset();
   form.elements["id"].readOnly = false;
+  form.elements["id"].dataset.manual = "";
+  form.elements["secret_ref"].dataset.manual = "";
+  const apiKeyInput = form.elements["api_key"];
+  apiKeyInput.required = true;
+  apiKeyInput.placeholder = t("dialog.plan.apiKeyPlaceholderAdd");
   activePlanDialogEditId = null;
   activePlanPresetExtra = null;
   planJsonMode = false;
@@ -1516,6 +2102,7 @@ document.getElementById("btn-open-plan-modal").addEventListener("click", () => {
   form.elements["display_name"].value = "";
   form.elements["id"].value = "";
   form.elements["secret_ref"].value = "";
+  syncAllCustomSelects(form);
   setDialogError("plan-dialog", "");
   document.getElementById("plan-dialog").showModal();
 });
@@ -1637,6 +2224,11 @@ document.getElementById("plan-form").addEventListener("submit", async (e) => {
       const secretRef = secretRefRaw || `keychain:loa/${id}`;
       const apiKeyValue = String(fd.get("api_key") || "").trim();
 
+      if (!activePlanDialogEditId && !apiKeyValue) {
+        form.elements["api_key"]?.focus();
+        throw new Error(t("error.missingApiKey"));
+      }
+
       if (apiKeyValue) {
         const { service, account } = parseKeychainRef(secretRef, id);
         await api("/api/secrets", {
@@ -1724,6 +2316,9 @@ document.getElementById("plans-list").addEventListener("click", async (e) => {
     form.elements["endpoint_anthropic"].value = plan.endpoints?.anthropic || "";
     form.elements["endpoint_image_gen"].value = plan.endpoints?.image_gen || "";
     form.elements["quota_source"].value = plan.quota?.source || "local_ledger";
+    const apiKeyInput = form.elements["api_key"];
+    apiKeyInput.required = false;
+    apiKeyInput.placeholder = t("dialog.plan.apiKeyPlaceholderEdit");
 
     activePlanDialogEditId = plan.id;
     activePlanPresetExtra = null;
@@ -1740,6 +2335,7 @@ document.getElementById("plans-list").addEventListener("click", async (e) => {
     document.getElementById("btn-add-model-row").hidden = false;
     document.getElementById("btn-toggle-models-json").textContent = t("dialog.plan.switchToJson");
     renderModelRows();
+    syncAllCustomSelects(form);
     setDialogError("plan-dialog", "");
     document.getElementById("plan-dialog-title").textContent = t("dialog.plan.editTitle", {
       name: plan.display_name,
@@ -1791,24 +2387,48 @@ document.getElementById("primary-mode-segmented").addEventListener("click", (e) 
 });
 
 document.getElementById("primary-tools-grid").addEventListener("click", async (e) => {
-  const btn = e.target.closest("[data-sync-primary]");
-  const target = btn?.getAttribute("data-sync-primary");
-  if (!target) return;
-  const out = document.getElementById("sync-primary-output");
-  await withBusyButton(btn, async () => {
-    try {
-      const data = await api("/api/sync-primary", {
-        method: "POST",
-        body: JSON.stringify({ target, transport: selectedPrimaryTransport }),
-      });
-      out.textContent = JSON.stringify(data.result, null, 2);
-      out.hidden = false;
-      showToast(t("toast.primarySynced", { target: t(`primary.client.${target}.name`) }));
-      await Promise.all([loadPrimaryTools(), loadHome(false)]);
-    } catch (err) {
-      showToast(err.message, "err");
-    }
-  });
+  const syncBtn = e.target.closest("[data-sync-primary]");
+  const syncTarget = syncBtn?.getAttribute("data-sync-primary");
+  if (syncTarget) {
+    const mode = syncBtn.getAttribute("data-sync-mode") || "connect";
+    await withBusyButton(syncBtn, async () => {
+      try {
+        await api("/api/sync-primary", {
+          method: "POST",
+          body: JSON.stringify({ target: syncTarget, transport: selectedPrimaryTransport }),
+        });
+        showToast(
+          t(mode === "reconnect" ? "toast.primaryReconnected" : "toast.primarySynced", {
+            target: t(`primary.client.${syncTarget}.name`),
+          })
+        );
+        await Promise.all([loadPrimaryTools(), loadHome(false)]);
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    });
+    return;
+  }
+
+  const disconnectBtn = e.target.closest("[data-disconnect-primary]");
+  const disconnectTarget = disconnectBtn?.getAttribute("data-disconnect-primary");
+  if (disconnectTarget) {
+    await withBusyButton(disconnectBtn, async () => {
+      try {
+        await api(`/api/primary-tools/${encodeURIComponent(disconnectTarget)}`, {
+          method: "DELETE",
+        });
+        showToast(
+          t("toast.primaryDisconnected", {
+            target: t(`primary.client.${disconnectTarget}.name`),
+          })
+        );
+        await Promise.all([loadPrimaryTools(), loadHome(false)]);
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    });
+  }
 });
 
 // CLI Tools & Terminal Switch Modal
@@ -1841,6 +2461,7 @@ function populateSwitchModels(subId, preferredModelId = null) {
     setDialogError("switch-dialog", "");
     if (submitBtn) submitBtn.disabled = false;
   }
+  syncCustomSelect(modelSelect);
 }
 
 document.getElementById("switch-sub-select").addEventListener("change", (e) => {
@@ -1879,6 +2500,7 @@ document.getElementById("cli-tools-list").addEventListener("click", async (e) =>
     document.getElementById("switch-dialog-title").textContent = t("dialog.switch.titleForTool", {
       tool: switchTool,
     });
+    syncAllCustomSelects(form);
     document.getElementById("switch-dialog").showModal();
     return;
   }
@@ -1942,40 +2564,63 @@ document.getElementById("routing-form").addEventListener("submit", (e) => {
   void withBusyButton(submitBtn, () => evaluateRouting());
 });
 
-// Settings: Check Update
+// Settings: Unified Check Update
 document.getElementById("btn-check-update").addEventListener("click", async (e) => {
   const box = document.getElementById("update-check-box");
   await withBusyButton(e.currentTarget, async () => {
     try {
+      showToast(t("toast.checkingUpdate"));
+      if (IS_TAURI) {
+        try {
+          const nativeRes = await tauriInvoke("check_desktop_update");
+          if (nativeRes.notes) {
+            box.textContent = nativeRes.notes;
+            box.hidden = false;
+          } else {
+            box.hidden = true;
+          }
+          if (nativeRes.updateAvailable) {
+            showToast(t("toast.updateInstalled", { version: nativeRes.version }));
+          } else {
+            showToast(t("toast.upToDate", { version: cachedSystemData?.version || "" }));
+          }
+          return;
+        } catch (nativeErr) {
+          // Fall back to release API check if native updater signing pubkey is not configured
+          const msg = String(nativeErr || "");
+          if (!/not configured|pubkey/i.test(msg)) {
+            throw new Error(msg);
+          }
+        }
+      }
+
       const res = await api("/api/update-check");
-      box.textContent = JSON.stringify(res, null, 2);
-      box.hidden = false;
+      box.hidden = true;
       if (res.updateAvailable) {
-        showToast(
-          t("toast.updateAvailable", {
-            version: res.latestVersion,
-            cmd: res.upgradeCommand,
-          })
-        );
+        showToast(t("toast.updateAvailable", { version: res.latestVersion }));
+        if (res.releaseUrl) {
+          box.textContent = res.releaseUrl;
+          box.hidden = false;
+        }
       } else if (res.error) {
         showToast(t("toast.updateNote", { error: res.error }), "err");
       } else {
         showToast(t("toast.upToDate", { version: res.currentVersion }));
       }
     } catch (err) {
-      showToast(err.message, "err");
+      showToast(err instanceof Error ? err.message : String(err), "err");
     }
   });
 });
 
-// Desktop Tauri controls
+// Native macOS integration rows in Settings (launch at login & open data folder)
 async function initDesktopPanel() {
   if (!IS_TAURI) return;
-  const panel = document.getElementById("desktop-controls-panel");
-  const out = document.getElementById("desktop-controls-output");
+  const autostartRow = document.getElementById("settings-row-autostart");
+  const dataDirRow = document.getElementById("settings-row-data-dir");
   const autoBtn = document.getElementById("btn-toggle-autostart");
-  if (!panel) return;
-  panel.hidden = false;
+  if (autostartRow) autostartRow.hidden = false;
+  if (dataDirRow) dataDirRow.hidden = false;
 
   let autostartEnabled = false;
   async function refreshDesktopStatus() {
@@ -1984,10 +2629,7 @@ async function initDesktopPanel() {
       autostartEnabled = Boolean(st.autostartEnabled);
       cachedDesktopStatus = {
         autostartEnabled,
-        cliSymlinkPath: st.cliSymlinkPath || null,
-        sidecarMode: st.sidecarMode || "",
         unavailable: false,
-        customOutput: false,
       };
       renderDesktopStatusUI();
     } catch {
@@ -1996,18 +2638,6 @@ async function initDesktopPanel() {
     }
   }
   await refreshDesktopStatus();
-
-  document.getElementById("btn-install-cli")?.addEventListener("click", async () => {
-    try {
-      const res = await tauriInvoke("install_cli_symlink");
-      if (cachedDesktopStatus) cachedDesktopStatus.customOutput = true;
-      out.textContent = res.message || JSON.stringify(res, null, 2);
-      out.hidden = false;
-      showToast(t("toast.cliInstalled", { path: res.linkPath }));
-    } catch (err) {
-      showToast(String(err), "err");
-    }
-  });
 
   autoBtn?.addEventListener("click", async () => {
     try {
@@ -2027,30 +2657,16 @@ async function initDesktopPanel() {
       showToast(String(err), "err");
     }
   });
-
-  document.getElementById("btn-desktop-update")?.addEventListener("click", async () => {
-    try {
-      showToast(t("toast.checkingDesktopUpdate"));
-      const res = await tauriInvoke("check_desktop_update");
-      if (cachedDesktopStatus) cachedDesktopStatus.customOutput = true;
-      out.textContent = JSON.stringify(res, null, 2);
-      out.hidden = false;
-      if (res.updateAvailable) {
-        showToast(t("toast.desktopUpdateReady", { version: res.version }));
-      } else {
-        showToast(res.message || t("toast.desktopUpToDate"));
-      }
-    } catch (err) {
-      showToast(String(err), "err");
-    }
-  });
 }
 
 installDialogLightDismissFallback();
+initInfoTooltips();
 
 async function bootApp() {
   initI18n();
+  syncAllCustomSelects();
   updateSectionHeader(activeSection);
+  void syncTrayLocale(getLocale());
   void initDesktopPanel();
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {

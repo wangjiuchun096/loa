@@ -21,6 +21,26 @@ struct SidecarState {
     mode: Mutex<String>,
 }
 
+struct TrayMenuState {
+    open_item: MenuItem<tauri::Wry>,
+    quit_item: MenuItem<tauri::Wry>,
+}
+
+fn tray_labels_for_locale(locale: &str) -> (&'static str, &'static str, &'static str) {
+    let lower = locale.trim().to_ascii_lowercase();
+    if lower.starts_with("zh-tw")
+        || lower.starts_with("zh-hant")
+        || lower.starts_with("zh-hk")
+        || lower.starts_with("zh-mo")
+    {
+        ("開啟 LOA", "結束 LOA", "LOA — 本地 AI 資產控制中心")
+    } else if lower.starts_with("zh") {
+        ("打开 LOA", "退出 LOA", "LOA — 本地 AI 资产控制中心")
+    } else {
+        ("Open LOA", "Quit LOA", "LOA — Local AI Asset Control Plane")
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DesktopStatus {
@@ -220,6 +240,25 @@ fn open_loa_home(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_tray_locale(app: AppHandle, locale: String) -> Result<(), String> {
+    let (open_text, quit_text, tooltip) = tray_labels_for_locale(&locale);
+    if let Some(menu_state) = app.try_state::<TrayMenuState>() {
+        menu_state
+            .open_item
+            .set_text(open_text)
+            .map_err(|e| e.to_string())?;
+        menu_state
+            .quit_item
+            .set_text(quit_text)
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(tray) = app.tray_by_id("loa-tray") {
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn check_desktop_update(app: AppHandle) -> Result<DesktopUpdateInfo, String> {
     let updater = app.updater().map_err(|e| {
         format!("Updater is not configured (set signing pubkey in tauri.conf.json for signed releases): {e}")
@@ -244,7 +283,7 @@ async fn check_desktop_update(app: AppHandle) -> Result<DesktopUpdateInfo, Strin
             update_available: false,
             version: None,
             notes: None,
-            message: "LOA Desktop is already on the latest release.".to_string(),
+            message: "LOA is already on the latest release.".to_string(),
         }),
         Err(err) => Err(format!("Update check failed: {err}")),
     }
@@ -269,35 +308,31 @@ pub fn run() {
             set_autostart_enabled,
             open_loa_home,
             check_desktop_update,
+            set_tray_locale,
         ])
         .setup(|app| {
             let handle = app.handle();
             spawn_or_attach_sidecar(handle);
 
             // Native macOS Menu Bar Tray
-            let open_item = MenuItem::with_id(app, "open", "Open LOA Control Panel", true, None::<&str>)?;
-            let browser_item = MenuItem::with_id(app, "browser", "Open in Browser (127.0.0.1:4318)", true, None::<&str>)?;
-            let cli_item = MenuItem::with_id(app, "install_cli", "Install 'loa' CLI to PATH", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "open", "Open LOA", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit LOA", true, None::<&str>)?;
 
-            let menu = Menu::with_items(app, &[&open_item, &browser_item, &cli_item, &sep, &quit_item])?;
+            let menu = Menu::with_items(app, &[&open_item, &sep, &quit_item])?;
+            app.manage(TrayMenuState {
+                open_item: open_item.clone(),
+                quit_item: quit_item.clone(),
+            });
 
-            let mut tray_builder = TrayIconBuilder::with_id("loa-tray")
+            let tray_icon = tauri::include_image!("icons/tray-icon.png");
+            let tray_builder = TrayIconBuilder::with_id("loa-tray")
+                .icon_templated(tray_icon)
                 .menu(&menu)
                 .tooltip("LOA — Local AI Asset Control Plane")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_main_window(app),
-                    "browser" => {
-                        let _ = app
-                            .opener()
-                            .open_url(format!("http://{DAEMON_HOST}:{DAEMON_PORT}"), None::<&str>);
-                    }
-                    "install_cli" => {
-                        let _ = install_cli_symlink();
-                        show_main_window(app);
-                    }
                     "quit" => {
                         stop_managed_sidecar(app);
                         app.exit(0);
@@ -315,9 +350,6 @@ pub fn run() {
                     }
                 });
 
-            if let Some(icon) = app.default_window_icon().cloned() {
-                tray_builder = tray_builder.icon_templated(icon);
-            }
             let _tray = tray_builder.build(app)?;
 
             Ok(())

@@ -43,6 +43,7 @@ import {
   createStreamableHttpMcpHandler,
   getDefaultPrimaryMcpConfigPath,
   syncPrimaryTool,
+  unsyncPrimaryTool,
 } from "@loa-ai/mcp-server";
 import { getLaunchAgentPath } from "./lifecycle.js";
 
@@ -755,6 +756,40 @@ export class LoaDaemonServer {
           timeout: 360000,
           httpUrl: `${this.baseUrl}/mcp`,
         });
+
+        if (
+          config.primary_tool.name !== parsed.data.target ||
+          config.primary_tool.transport !== parsed.data.transport
+        ) {
+          config.primary_tool.name = parsed.data.target;
+          config.primary_tool.transport = parsed.data.transport;
+          await saveConfig(config, cfgPath);
+        }
+
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      // DELETE /api/primary-tools/:target
+      const primaryDeleteMatch = /^\/api\/primary-tools\/([^/]+)$/.exec(pathname);
+      if (primaryDeleteMatch && method === "DELETE") {
+        const rawTarget = decodeURIComponent(primaryDeleteMatch[1]!);
+        const parsed = PrimaryToolTargetSchema.safeParse(rawTarget);
+        if (!parsed.success) {
+          sendJson(res, 400, { error: `Unknown primary tool "${rawTarget}".` });
+          return;
+        }
+        const { config, path: cfgPath } = await this.getFreshConfig();
+        const result = await unsyncPrimaryTool(parsed.data, config);
+
+        if (config.primary_tool.name === parsed.data) {
+          const remaining = (await inspectPrimaryTools(config)).find((item) => item.mcpSynced);
+          if (remaining && remaining.id !== config.primary_tool.name) {
+            config.primary_tool.name = remaining.id;
+            await saveConfig(config, cfgPath);
+          }
+        }
+
         sendJson(res, 200, { ok: true, result });
         return;
       }

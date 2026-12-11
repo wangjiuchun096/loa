@@ -173,6 +173,12 @@ describe("@loa-ai/daemon", () => {
     };
     expect(primaryJson.primaryTools.length).toBe(4);
 
+    // Unknown primary tool disconnect returns 400
+    const badPrimaryDel = await fetch(`${bound.baseUrl}/api/primary-tools/unknown-tool`, {
+      method: "DELETE",
+    });
+    expect(badPrimaryDel.status).toBe(400);
+
     const routeRes = await fetch(`${bound.baseUrl}/api/route?capability=coding&tool=claude`);
     expect(routeRes.status).toBe(200);
     const routeJson = (await routeRes.json()) as {

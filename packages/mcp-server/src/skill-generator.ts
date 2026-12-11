@@ -95,6 +95,15 @@ export interface SyncPrimaryResult {
   skillPath?: string;
 }
 
+export interface UnsyncPrimaryResult {
+  target: PrimaryToolTarget;
+  mcpConfigPath: string;
+  removedMcpEntry: boolean;
+  backupPath?: string;
+  skillPath?: string;
+  removedSkill?: boolean;
+}
+
 export interface PrimaryMcpEntrySpec {
   transport?: PrimaryToolTransport;
   command?: string;
@@ -219,6 +228,77 @@ export async function syncPrimaryTool(
   }
 
   return { target, transport, mcpConfigPath, backupPath, skillPath };
+}
+
+export async function unsyncPrimaryTool(
+  target: PrimaryToolTarget,
+  config: LoaConfig,
+  options?: {
+    mcpConfigPathOverride?: string;
+    skillPathOverride?: string;
+  }
+): Promise<UnsyncPrimaryResult> {
+  const mcpConfigPath = options?.mcpConfigPathOverride
+    ? path.resolve(expandHome(options.mcpConfigPathOverride))
+    : getDefaultPrimaryMcpConfigPath(target, config);
+
+  let removedMcpEntry = false;
+  let backupPath: string | undefined;
+
+  try {
+    const raw = await fs.readFile(mcpConfigPath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const existingObj = parsed as Record<string, unknown>;
+      const existingServers =
+        existingObj["mcpServers"] &&
+        typeof existingObj["mcpServers"] === "object" &&
+        !Array.isArray(existingObj["mcpServers"])
+          ? { ...(existingObj["mcpServers"] as Record<string, unknown>) }
+          : null;
+
+      if (existingServers && Object.prototype.hasOwnProperty.call(existingServers, "loa")) {
+        backupPath = `${mcpConfigPath}.loa-backup-${Date.now()}`;
+        await fs.writeFile(backupPath, raw, "utf8");
+        delete existingServers["loa"];
+        const updated = {
+          ...existingObj,
+          mcpServers: existingServers,
+        };
+        await fs.writeFile(mcpConfigPath, `${JSON.stringify(updated, null, 2)}\n`, "utf8");
+        removedMcpEntry = true;
+      }
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new Error(
+        `Failed to update MCP config at ${mcpConfigPath}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+
+  let skillPath: string | undefined;
+  let removedSkill: boolean | undefined;
+  if (target === "antigravity") {
+    skillPath = path.resolve(
+      expandHome(options?.skillPathOverride ?? config.primary_tool.skill_path)
+    );
+    try {
+      await fs.unlink(skillPath);
+      removedSkill = true;
+      await fs.rmdir(path.dirname(skillPath)).catch(() => undefined);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        removedSkill = false;
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return { target, mcpConfigPath, removedMcpEntry, backupPath, skillPath, removedSkill };
 }
 
 export async function syncAntigravityPrimary(

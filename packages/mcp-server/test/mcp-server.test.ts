@@ -8,10 +8,15 @@ import {
   DefaultSecretResolver,
   LoaConfigSchema,
   UsageLedger,
-  generateDefaultConfigYaml,
+  saveConfig,
 } from "@loa-ai/core";
 import { ToolRegistry } from "@loa-ai/runner";
-import { createLoaMcpRuntime, syncAntigravityPrimary, syncPrimaryTool } from "../src/index.js";
+import {
+  createLoaMcpRuntime,
+  syncAntigravityPrimary,
+  syncPrimaryTool,
+  unsyncPrimaryTool,
+} from "../src/index.js";
 
 describe("@loa-ai/mcp-server", () => {
   const cleanups: Array<() => Promise<void>> = [];
@@ -92,14 +97,53 @@ describe("@loa-ai/mcp-server", () => {
     cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
 
     const cfgPath = path.join(tmpDir, "config.yaml");
-    await fs.writeFile(
-      cfgPath,
-      generateDefaultConfigYaml()
-        .replace("keychain:loa/minimax-token-plan", "env:MINIMAX_TOKEN_PLAN_KEY")
-        .replace("keychain:loa/volc-agent-plan", "env:VOLC_AGENT_PLAN_KEY")
-        .replace('source: "volc_arkcli"', 'source: "local_ledger"'),
-      "utf8"
-    );
+    const testConfig = LoaConfigSchema.parse({
+      version: 1,
+      subscriptions: {
+        "minimax-token-plan": {
+          display_name: "MiniMax Token Plan",
+          provider_type: "minimax",
+          enabled: true,
+          auth: { secret_ref: "env:MINIMAX_TOKEN_PLAN_KEY" },
+          endpoints: {
+            anthropic: "https://api.minimaxi.com/anthropic",
+            openai: "https://api.minimaxi.com/v1",
+          },
+          quota: { source: "local_ledger", reset_cycle: "monthly" },
+          models: [
+            {
+              id: "MiniMax-M3",
+              alias: "minimax-m3",
+              capabilities: ["text", "coding"],
+              preferred_protocol: "anthropic",
+              context_window: 200000,
+            },
+          ],
+        },
+        "volc-agent-plan": {
+          display_name: "火山引擎 Agent Plan",
+          provider_type: "volcengine_ark",
+          enabled: true,
+          auth: { secret_ref: "env:VOLC_AGENT_PLAN_KEY" },
+          endpoints: {
+            anthropic: "https://ark.cn-beijing.volces.com/api/plan",
+            openai: "https://ark.cn-beijing.volces.com/api/plan/v3",
+            image_gen: "https://ark.cn-beijing.volces.com/api/plan/v3/images/generations",
+          },
+          quota: { source: "local_ledger", reset_cycle: "monthly" },
+          models: [
+            {
+              id: "doubao-seed-2.1-pro",
+              alias: "doubao-code",
+              capabilities: ["text", "coding"],
+              preferred_protocol: "openai",
+              context_window: 256000,
+            },
+          ],
+        },
+      },
+    });
+    await saveConfig(testConfig, cfgPath);
 
     const runtime = createLoaMcpRuntime({
       configPath: cfgPath,
@@ -180,5 +224,45 @@ describe("@loa-ai/mcp-server", () => {
       type: "http",
       url: "http://127.0.0.1:4318/mcp",
     });
+  });
+
+  it("unsyncs primary tool non-destructively while preserving other MCP servers and removing skill", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "loa-unsync-test-"));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+    const mcpPath = path.join(tmpDir, "mcp_config.json");
+    const skillPath = path.join(tmpDir, "skills", "loa-assets", "SKILL.md");
+
+    await fs.writeFile(
+      mcpPath,
+      JSON.stringify({ mcpServers: { existing: { command: "echo", args: ["keep"] } } }),
+      "utf8"
+    );
+
+    const config = LoaConfigSchema.parse({
+      version: 1,
+      primary_tool: {
+        name: "antigravity",
+        mcp_config_path: mcpPath,
+        skill_path: skillPath,
+      },
+    });
+
+    await syncAntigravityPrimary(config, [], {
+      command: "/path/to/node",
+      args: ["/path/to/bin.js", "mcp"],
+    });
+
+    const unsyncRes = await unsyncPrimaryTool("antigravity", config);
+    expect(unsyncRes.removedMcpEntry).toBe(true);
+    expect(unsyncRes.removedSkill).toBe(true);
+    expect(unsyncRes.backupPath).toBeDefined();
+
+    const updated = JSON.parse(await fs.readFile(mcpPath, "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(updated.mcpServers["existing"]).toBeDefined();
+    expect(updated.mcpServers["loa"]).toBeUndefined();
+    await expect(fs.access(skillPath)).rejects.toThrow();
   });
 });

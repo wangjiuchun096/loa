@@ -97,20 +97,7 @@
           <p class="subtitle" id="page-subtitle" data-i18n="section.home.subtitle">Your AI plans, remaining quotas, and recent activity at a glance.</p>
         </div>
         <div class="topbar-actions">
-          <label class="lang-switcher">
-            <span class="sr-only" data-i18n="lang.label">Language</span>
-            <svg class="lang-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="10"></circle>
-              <path d="M2 12h20"></path>
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-            </svg>
-            <select id="lang-select" class="lang-select" aria-label="Language" data-i18n-aria-label="lang.label">
-              <option value="en">English</option>
-              <option value="zh-CN">简体中文</option>
-              <option value="zh-TW">繁體中文</option>
-            </select>
-          </label>
-          <button type="button" class="btn secondary" id="btn-refresh-all" data-i18n="actions.refresh">Refresh</button>
+          <button type="button" class="btn secondary" id="btn-refresh-all" data-i18n="actions.refresh" hidden>Refresh</button>
           <button type="button" class="btn primary" id="btn-sync-quotas" data-i18n="actions.syncQuotas">Sync Live Quotas</button>
         </div>
       </header>
@@ -180,7 +167,37 @@
             <p class="muted" data-i18n="primary.bannerDesc">Connecting a primary tool lets it automatically discover and call all your configured plans, image/search models, and local CLI tools. Your existing tool settings are backed up automatically.</p>
           </div>
           <div class="mode-picker" role="group" aria-label="Connection Mode" data-i18n-aria-label="primary.modeLabel">
-            <span class="mode-picker-label" data-i18n="primary.modeLabel">Connection Mode</span>
+            <div class="mode-picker-head">
+              <span class="mode-picker-label" data-i18n="primary.modeLabel">Connection Mode</span>
+              <button
+                type="button"
+                class="info-tip-trigger"
+                id="btn-primary-mode-help"
+                interestfor="primary-mode-tooltip"
+                popovertarget="primary-mode-tooltip"
+                popovertargetaction="show"
+                aria-expanded="false"
+                aria-label="How to choose connection mode"
+                data-i18n-aria-label="primary.modeHelpAria"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <line x1="12" y1="16" x2="12" y2="12"></line>
+                  <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                </svg>
+              </button>
+              <div id="primary-mode-tooltip" class="info-tooltip" popover="hint" role="tooltip">
+                <div class="info-tooltip-item">
+                  <strong data-i18n="primary.modeAuto">Auto-Managed (Recommended)</strong>
+                  <p data-i18n="primary.modeAutoHelp">Your primary tool starts and stops a dedicated local LOA process automatically. Works even when LOA is closed and has the broadest client compatibility.</p>
+                </div>
+                <div class="info-tooltip-item">
+                  <strong data-i18n="primary.modeShared">Shared Background Service</strong>
+                  <p data-i18n="primary.modeSharedHelp">All primary tools share one running LOA background service (127.0.0.1:4318). Uses fewer processes and applies config changes instantly, but requires LOA to stay running.</p>
+                </div>
+                <div class="info-tooltip-note" data-i18n="primary.modeChoiceTip">Not sure? Pick Auto-Managed for zero maintenance, or Shared Background Service if you keep LOA open across multiple IDEs.</div>
+              </div>
+            </div>
             <div class="segmented" id="primary-mode-segmented">
               <button type="button" class="seg-btn active" data-transport="stdio" data-i18n="primary.modeAuto">Auto-Managed (Recommended)</button>
               <button type="button" class="seg-btn" data-transport="http" data-i18n="primary.modeShared">Shared Background Service</button>
@@ -189,7 +206,6 @@
         </div>
 
         <div class="card-grid two-col" id="primary-tools-grid"></div>
-        <div id="sync-primary-output" class="code-box" hidden></div>
       </section>
 
       <!-- SECTION: CLI TOOLS -->
@@ -297,26 +313,56 @@
 
       <!-- SECTION: SETTINGS -->
       <section class="view-section" id="view-settings" hidden>
-        <div class="panel" id="desktop-controls-panel" hidden>
+        <div class="panel">
           <div class="section-header compact">
-            <h2 data-i18n="settings.desktopHeading">macOS Desktop App</h2>
-            <span class="badge accent" data-i18n="settings.desktopBadge">Desktop App</span>
+            <div>
+              <h2 data-i18n="settings.generalHeading">General</h2>
+              <p class="section-desc" data-i18n="settings.generalDesc">Customize display language, login startup, and local data access.</p>
+            </div>
           </div>
-          <p class="muted" data-i18n="settings.desktopDesc">Install the loa terminal command, manage login startup, and check for desktop app updates.</p>
-          <div class="inline-actions" style="margin-top: 14px;">
-            <button type="button" class="btn primary" id="btn-install-cli" data-i18n="settings.installCli">Install loa Command</button>
-            <button type="button" class="btn secondary" id="btn-toggle-autostart" data-i18n="settings.autostartLoading">Launch at Login: ...</button>
-            <button type="button" class="btn secondary" id="btn-open-loa-home" data-i18n="settings.openLoaHome">Open Data Folder (~/.loa)</button>
-            <button type="button" class="btn secondary" id="btn-desktop-update" data-i18n="settings.checkDesktopUpdate">Check App Update</button>
+
+          <div class="settings-list">
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <label class="settings-row-title" for="lang-select" data-i18n="settings.langTitle">Language</label>
+                <p class="settings-row-desc" data-i18n="settings.langDesc">Choose the display language for LOA.</p>
+              </div>
+              <div class="settings-row-control settings-lang-control">
+                <select id="lang-select" aria-label="Language" data-i18n-aria-label="lang.label">
+                  <option value="en">English</option>
+                  <option value="zh-CN">简体中文</option>
+                  <option value="zh-TW">繁體中文</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="settings-row" id="settings-row-autostart" hidden>
+              <div class="settings-row-info">
+                <div class="settings-row-title" data-i18n="settings.autostartTitle">Launch at Login</div>
+                <p class="settings-row-desc" data-i18n="settings.autostartDesc">Start LOA automatically when you sign in to macOS.</p>
+              </div>
+              <div class="settings-row-control">
+                <button type="button" class="btn secondary" id="btn-toggle-autostart" data-i18n="settings.autostartLoading">Loading...</button>
+              </div>
+            </div>
+
+            <div class="settings-row" id="settings-row-data-dir" hidden>
+              <div class="settings-row-info">
+                <div class="settings-row-title" data-i18n="settings.dataDirTitle">Data Folder</div>
+                <p class="settings-row-desc" data-i18n="settings.dataDirDesc">Open ~/.loa in Finder to inspect configs, backups, and logs.</p>
+              </div>
+              <div class="settings-row-control">
+                <button type="button" class="btn secondary" id="btn-open-loa-home" data-i18n="settings.openFolderBtn">Open Folder</button>
+              </div>
+            </div>
           </div>
-          <div id="desktop-controls-output" class="code-box" hidden></div>
         </div>
 
         <div class="panel">
           <div class="section-header compact">
             <div>
-              <h2 data-i18n="settings.serviceHeading">Background Service &amp; Updates</h2>
-              <p class="section-desc" data-i18n="settings.serviceDesc">Local control plane status, version info, and update check.</p>
+              <h2 data-i18n="settings.serviceHeading">Service &amp; Updates</h2>
+              <p class="section-desc" data-i18n="settings.serviceDesc">Check local service health, current version, and software updates.</p>
             </div>
             <button type="button" class="btn secondary" id="btn-check-update" data-i18n="settings.checkUpdateBtn">Check for Updates</button>
           </div>
@@ -404,7 +450,7 @@
         </label>
         <label class="field">
           <span data-i18n="dialog.plan.apiKey">API Key (stored in Keychain)</span>
-          <input type="password" name="api_key" autocomplete="off" placeholder="Paste key to save or update..." data-i18n-placeholder="dialog.plan.apiKeyPlaceholder">
+          <input type="password" name="api_key" id="plan-api-key-input" autocomplete="off" placeholder="Enter API key (required)" data-i18n-placeholder="dialog.plan.apiKeyPlaceholderAdd">
         </label>
       </div>
 
